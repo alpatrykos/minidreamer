@@ -4,16 +4,16 @@ import argparse
 from pathlib import Path
 
 import gymnasium as gym
+import numpy as np
 import torch
 from torch import nn
 
 from minidreamer.config import ensure_run_dirs, load_config
 from minidreamer.envs.make_env import make_env_from_config
-from minidreamer.utils.common import seed_everything
+from minidreamer.utils.common import seed_everything, write_json
 
 try:
     from stable_baselines3 import PPO
-    from stable_baselines3.common.evaluation import evaluate_policy
     from stable_baselines3.common.monitor import Monitor
     from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
     from stable_baselines3.common.vec_env import DummyVecEnv
@@ -63,7 +63,48 @@ def build_env(config: dict, seed: int, rank: int):
     return _make
 
 
-def train_ppo(config: dict, output_dir: str | Path) -> dict[str, float]:
+def _action_to_int(action) -> int:
+    return int(np.asarray(action).reshape(-1)[0])
+
+
+def evaluate_ppo_policy(model, config: dict, episodes: int | None = None, seed: int | None = None) -> dict[str, float]:
+    eval_cfg = config["evaluation"]
+    episodes = episodes or int(eval_cfg["episodes"])
+    seed = config.get("project", {}).get("seed", 0) if seed is None else seed
+    env = make_env_from_config(config, seed=seed)
+    returns: list[float] = []
+    lengths: list[int] = []
+    successes: list[float] = []
+
+    for episode_idx in range(episodes):
+        obs, _ = env.reset(seed=seed + episode_idx)
+        total_return = 0.0
+        length = 0
+        terminated = False
+        truncated = False
+        while not (terminated or truncated):
+            action, _ = model.predict(obs, deterministic=True)
+            obs, reward, terminated, truncated, _ = env.step(_action_to_int(action))
+            total_return += float(reward)
+            length += 1
+        returns.append(total_return)
+        lengths.append(length)
+        successes.append(float(terminated and total_return > 0.0))
+
+    env.close()
+    returns_array = np.asarray(returns, dtype=np.float32)
+    lengths_array = np.asarray(lengths, dtype=np.float32)
+    successes_array = np.asarray(successes, dtype=np.float32)
+    return {
+        "mean_return": float(returns_array.mean()),
+        "median_return": float(np.median(returns_array)),
+        "std_return": float(returns_array.std()),
+        "mean_episode_length": float(lengths_array.mean()),
+        "success_rate": float(successes_array.mean()),
+    }
+
+
+def train_ppo(config: dict, output_dir: str | Path) -> dict[str, float | int | str]:
     if PPO is None:
         raise ImportError(
             "stable-baselines3 is required for PPO training."
@@ -96,16 +137,21 @@ def train_ppo(config: dict, output_dir: str | Path) -> dict[str, float]:
         device=ppo_cfg.get("device", "auto"),
         verbose=1,
     )
-    model.learn(total_timesteps=ppo_cfg["total_timesteps"])
-    model.save(Path(run_dirs["checkpoints"]) / "ppo_latest")
-    mean_reward, std_reward = evaluate_policy(
-        model,
-        vec_env,
-        n_eval_episodes=config["evaluation"]["episodes"],
-        deterministic=True,
-    )
+    total_timesteps = int(ppo_cfg["total_timesteps"])
+    checkpoint_path = Path(run_dirs["checkpoints"]) / "ppo_latest"
+    model.learn(total_timesteps=total_timesteps)
+    model.save(checkpoint_path)
     vec_env.close()
-    return {"mean_reward": float(mean_reward), "std_reward": float(std_reward)}
+
+    metrics = evaluate_ppo_policy(model, config)
+    summary = {
+        "checkpoint": str(checkpoint_path.with_suffix(".zip")),
+        "env_steps_trained": total_timesteps,
+        "eval_episodes": int(config["evaluation"]["episodes"]),
+        **metrics,
+    }
+    write_json(Path(run_dirs["metrics"]) / "run_summary.json", summary)
+    return summary
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
