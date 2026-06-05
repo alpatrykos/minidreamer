@@ -83,6 +83,15 @@ Planner evaluation from a checkpoint:
 ./scripts/eval_planner.sh /path/to/checkpoint.pt /path/to/replay
 ```
 
+Planner-only options come before `--world-model-args`; held-out world-model
+options come after it:
+
+```bash
+./scripts/eval_planner.sh /path/to/checkpoint.pt /path/to/replay \
+  --random-action-fraction 0.0 \
+  --world-model-args --split test
+```
+
 PPO baseline:
 
 ```bash
