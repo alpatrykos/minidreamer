@@ -63,3 +63,14 @@ def test_checked_in_ablation_configs_resolve_from_base():
     assert horizon_12["planner"]["horizon"] == 12
     assert horizon_12["model"]["stoch_dim"] == 32
     assert restricted_actions["env"]["action_space"] == "restricted_3"
+
+
+def test_checked_in_curriculum_configs_resolve_from_base():
+    empty = load_config("configs/curriculum/empty_8x8_world_model.yaml")
+    empty_restricted = load_config("configs/curriculum/empty_8x8_restricted_actions.yaml")
+
+    assert empty["env"]["id"] == "MiniGrid-Empty-8x8-v0"
+    assert empty["env"]["action_space"] == "full"
+    assert empty["planner"]["horizon"] == 8
+    assert empty_restricted["env"]["id"] == "MiniGrid-Empty-8x8-v0"
+    assert empty_restricted["env"]["action_space"] == "restricted_3"

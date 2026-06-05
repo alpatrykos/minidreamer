@@ -78,6 +78,16 @@ configs in `configs/ablations/`, writing outputs under `artifacts/ablations/`
 by default. Set `MINIDREAMER_ABLATION_ROOT` to choose another output root.
 Extra trainer arguments are forwarded to every ablation run.
 
+Empty-room curriculum diagnostics:
+
+```bash
+./scripts/run_curriculum.sh
+```
+
+This runs `MiniGrid-Empty-8x8-v0` world-model configs under
+`configs/curriculum/`, writing outputs under `artifacts/curriculum/` by default.
+Set `MINIDREAMER_CURRICULUM_ROOT` to choose another output root.
+
 Resume an interrupted world-model run from a checkpoint:
 
 ```bash

@@ -1,0 +1,7 @@
+extends: empty_8x8_world_model.yaml
+
+project:
+  name: minidreamer-empty-8x8-restricted-actions
+
+env:
+  action_space: restricted_3

@@ -34,3 +34,12 @@ def test_restricted_action_config_builds_three_action_env():
     env = make_env_from_config(config, seed=0)
     assert env.action_space.n == 3
     env.close()
+
+
+def test_empty_curriculum_config_builds_env():
+    config = load_config("configs/curriculum/empty_8x8_restricted_actions.yaml")
+    env = make_env_from_config(config, seed=0)
+    obs, _ = env.reset()
+    assert env.action_space.n == 3
+    assert obs.shape == (64, 64, 3)
+    env.close()

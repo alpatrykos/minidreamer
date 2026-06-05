@@ -1,0 +1,12 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-empty-8x8
+
+env:
+  id: MiniGrid-Empty-8x8-v0
+  action_space: full
+
+collection:
+  bootstrap_success_threshold: 20
+  bootstrap_env_step_cap: 10000
