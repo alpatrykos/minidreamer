@@ -1,0 +1,7 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-horizon-4
+
+planner:
+  horizon: 4

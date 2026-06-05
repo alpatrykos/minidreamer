@@ -1,0 +1,10 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-no-decoder
+
+model:
+  use_decoder: false
+
+training:
+  beta_recon: 0.0

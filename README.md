@@ -67,6 +67,17 @@ By default, the script writes new experiments to `artifacts/world_model_experime
 MINIDREAMER_OUTPUT_DIR=artifacts/world_model_restricted_actions ./scripts/train_world_model.sh
 ```
 
+Ablation matrix:
+
+```bash
+./scripts/run_ablation_matrix.sh
+```
+
+This runs the no-decoder, planner-horizon, and latent-size configs in
+`configs/ablations/`, writing outputs under `artifacts/ablations/` by default.
+Set `MINIDREAMER_ABLATION_ROOT` to choose another output root. Extra trainer
+arguments are forwarded to every ablation run.
+
 Resume an interrupted world-model run from a checkpoint:
 
 ```bash

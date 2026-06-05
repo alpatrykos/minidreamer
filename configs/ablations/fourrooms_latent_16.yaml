@@ -1,0 +1,7 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-latent-16
+
+model:
+  stoch_dim: 16
