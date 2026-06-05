@@ -55,9 +55,11 @@ def test_load_config_rejects_inheritance_cycles(tmp_path: Path):
 def test_checked_in_ablation_configs_resolve_from_base():
     no_decoder = load_config("configs/ablations/fourrooms_no_decoder.yaml")
     horizon_12 = load_config("configs/ablations/fourrooms_horizon_12.yaml")
+    restricted_actions = load_config("configs/ablations/fourrooms_restricted_actions.yaml")
 
     assert no_decoder["env"]["id"] == "MiniGrid-FourRooms-v0"
     assert no_decoder["model"]["use_decoder"] is False
     assert no_decoder["training"]["beta_recon"] == 0.0
     assert horizon_12["planner"]["horizon"] == 12
     assert horizon_12["model"]["stoch_dim"] == 32
+    assert restricted_actions["env"]["action_space"] == "restricted_3"

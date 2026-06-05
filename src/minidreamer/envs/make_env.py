@@ -58,6 +58,18 @@ class ResizeNormalizeObservation(gym.ObservationWrapper):
         return obs.astype(np.uint8)
 
 
+class ActionSubsetWrapper(gym.ActionWrapper):
+    def __init__(self, env: gym.Env, actions: Iterable[int]) -> None:
+        super().__init__(env)
+        self.allowed_actions = list(actions)
+        if not self.allowed_actions:
+            raise ValueError("Action subset must contain at least one action.")
+        self.action_space = spaces.Discrete(len(self.allowed_actions))
+
+    def action(self, action: int) -> int:
+        return int(self.allowed_actions[int(action)])
+
+
 def make_env(
     env_id: str = "MiniGrid-FourRooms-v0",
     seed: int | None = None,
@@ -65,6 +77,7 @@ def make_env(
     normalize_obs: bool = True,
     rgb_partial_obs: bool = True,
     image_only: bool = True,
+    action_names: Iterable[str] | None = None,
     render_mode: str | None = None,
 ) -> gym.Env:
     env = gym.make(env_id, render_mode=render_mode)
@@ -74,10 +87,23 @@ def make_env(
     if image_only:
         env = ImgObsWrapper(env)
     env = ResizeNormalizeObservation(env, resize=resize, normalize=normalize_obs)
+    if action_names is not None:
+        env = ActionSubsetWrapper(env, action_subset(env.action_space.n, action_names))
     if seed is not None:
         env.reset(seed=seed)
         env.action_space.seed(seed)
     return env
+
+
+def action_names_from_config(env_cfg: dict) -> tuple[str, ...] | None:
+    action_space = env_cfg.get("action_space", "full")
+    if action_space == "full":
+        return None
+    if action_space in ("restricted", "restricted_3", "left_right_forward"):
+        return ("left", "right", "forward")
+    if isinstance(action_space, list) and all(isinstance(action, str) for action in action_space):
+        return tuple(action_space)
+    raise ValueError(f"Unsupported env.action_space value: {action_space!r}")
 
 
 def make_env_from_config(config: dict, seed: int | None = None) -> gym.Env:
@@ -89,6 +115,7 @@ def make_env_from_config(config: dict, seed: int | None = None) -> gym.Env:
         normalize_obs=env_cfg.get("normalize_obs", True),
         rgb_partial_obs=env_cfg.get("rgb_partial_obs", True),
         image_only=env_cfg.get("image_only", True),
+        action_names=action_names_from_config(env_cfg),
     )
 
 
@@ -122,4 +149,3 @@ def action_subset(action_space_n: int, names: Iterable[str] | None = None) -> li
         "done": 6,
     }
     return [lookup[name] for name in names]
-

@@ -9,6 +9,7 @@ cases=(
   "horizon_12:configs/ablations/fourrooms_horizon_12.yaml"
   "latent_16:configs/ablations/fourrooms_latent_16.yaml"
   "latent_64:configs/ablations/fourrooms_latent_64.yaml"
+  "restricted_actions:configs/ablations/fourrooms_restricted_actions.yaml"
 )
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)/src"

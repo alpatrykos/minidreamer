@@ -1,0 +1,7 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-restricted-actions
+
+env:
+  action_space: restricted_3

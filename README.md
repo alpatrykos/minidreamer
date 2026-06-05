@@ -73,10 +73,10 @@ Ablation matrix:
 ./scripts/run_ablation_matrix.sh
 ```
 
-This runs the no-decoder, planner-horizon, and latent-size configs in
-`configs/ablations/`, writing outputs under `artifacts/ablations/` by default.
-Set `MINIDREAMER_ABLATION_ROOT` to choose another output root. Extra trainer
-arguments are forwarded to every ablation run.
+This runs the no-decoder, planner-horizon, latent-size, and restricted-action
+configs in `configs/ablations/`, writing outputs under `artifacts/ablations/`
+by default. Set `MINIDREAMER_ABLATION_ROOT` to choose another output root.
+Extra trainer arguments are forwarded to every ablation run.
 
 Resume an interrupted world-model run from a checkpoint:
 
