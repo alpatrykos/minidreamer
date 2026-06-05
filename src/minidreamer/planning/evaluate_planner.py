@@ -65,9 +65,9 @@ def evaluate_planner(
     world_model,
     episodes: int | None = None,
     seed: int | None = None,
+    random_action_fraction: float = 0.0,
 ) -> dict[str, float]:
     eval_cfg = config["evaluation"]
-    collection_cfg = config["collection"]
     episodes = episodes or eval_cfg["episodes"]
     seed = config.get("project", {}).get("seed", 0) if seed is None else seed
     env = make_env_from_config(config, seed=seed)
@@ -80,7 +80,7 @@ def evaluate_planner(
             planner,
             rng,
             seed=seed + episode_idx,
-            random_action_fraction=collection_cfg.get("random_action_fraction_after_planner", 0.0),
+            random_action_fraction=random_action_fraction,
         )
         for episode_idx in range(episodes)
     ]

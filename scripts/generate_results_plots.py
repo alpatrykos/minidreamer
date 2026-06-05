@@ -22,6 +22,12 @@ def load_jsonl(path: Path) -> list[dict]:
     return rows
 
 
+def load_json(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def rolling_mean(values: list[float], window: int) -> list[float]:
     if not values:
         return []
@@ -60,7 +66,11 @@ def generate_learning_curves(train_rows: list[dict]) -> None:
     plt.close(fig)
 
 
-def generate_success_plot(eval_rows: list[dict], final_eval: dict | None) -> None:
+def generate_success_plot(
+    eval_rows: list[dict],
+    final_eval: dict | None,
+    clean_planner_eval: dict | None,
+) -> None:
     steps: list[int] = []
     planner_success: list[float] = []
     random_success: list[float] = []
@@ -70,7 +80,11 @@ def generate_success_plot(eval_rows: list[dict], final_eval: dict | None) -> Non
         planner_success.append(float(row["planner/success_rate"]))
         random_success.append(float(row["random/success_rate"]))
 
-    if final_eval is not None:
+    if clean_planner_eval is not None:
+        steps.append(int(clean_planner_eval["metadata"]["env_steps"]))
+        planner_success.append(float(clean_planner_eval["planner_clean"]["success_rate"]))
+        random_success.append(float(clean_planner_eval["random"]["success_rate"]))
+    elif final_eval is not None:
         steps.append(int(final_eval["metadata"]["env_steps"]))
         planner_success.append(float(final_eval["planner"]["success_rate"]))
         random_success.append(float(final_eval["random"]["success_rate"]))
@@ -133,11 +147,11 @@ def main() -> None:
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
     train_rows = load_jsonl(METRICS_DIR / "train_metrics.jsonl")
     eval_rows = load_jsonl(METRICS_DIR / "eval_metrics.jsonl")
-    final_eval_path = METRICS_DIR / "final_eval_latest.json"
-    final_eval = json.loads(final_eval_path.read_text(encoding="utf-8")) if final_eval_path.exists() else None
+    final_eval = load_json(METRICS_DIR / "final_eval_latest.json")
+    clean_planner_eval = load_json(METRICS_DIR / "planner_eval_latest_clean.json")
 
     generate_learning_curves(train_rows)
-    generate_success_plot(eval_rows, final_eval)
+    generate_success_plot(eval_rows, final_eval, clean_planner_eval)
     generate_rollout_error_plot(final_eval)
 
 

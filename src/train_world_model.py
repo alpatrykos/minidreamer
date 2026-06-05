@@ -78,6 +78,31 @@ def load_training_state(
     return resolved_config, model, optimizer, payload.get("metadata", {})
 
 
+def find_existing_run_artifacts(base_dir: str | Path) -> list[Path]:
+    base = Path(base_dir)
+    if not base.exists():
+        return []
+
+    artifact_files = [
+        base / "metrics" / "run_summary.json",
+        base / "metrics" / "train_metrics.jsonl",
+        base / "metrics" / "eval_metrics.jsonl",
+        base / "checkpoints" / "world_model_latest.pt",
+        base / "replay" / "metadata.json",
+    ]
+    found = [path for path in artifact_files if path.exists()]
+    if found:
+        return found
+
+    for subdir_name in ("checkpoints", "metrics", "replay"):
+        subdir = base / subdir_name
+        if subdir.exists():
+            for child in subdir.iterdir():
+                found.append(child)
+                break
+    return found
+
+
 def collect_planner_steps(
     env,
     replay: ReplayBuffer,
@@ -143,9 +168,19 @@ def run_training(
     output_dir: str | Path,
     replay_dir: str | Path | None = None,
     resume_checkpoint: str | Path | None = None,
+    allow_overwrite_existing_output: bool = False,
 ) -> dict[str, Any]:
     seed = config.get("project", {}).get("seed", 0)
     seed_everything(seed)
+    existing_artifacts = find_existing_run_artifacts(output_dir)
+    if existing_artifacts and resume_checkpoint is None and not allow_overwrite_existing_output:
+        preview = ", ".join(str(path) for path in existing_artifacts[:3])
+        raise FileExistsError(
+            f"Refusing to overwrite existing run directory '{output_dir}'. "
+            f"Found existing artifacts: {preview}. "
+            "Choose a new --output-dir, resume with --resume-checkpoint, "
+            "or pass --allow-overwrite-existing-output to overwrite intentionally."
+        )
     run_dirs = ensure_run_dirs(output_dir)
     device = get_device(config.get("training", {}).get("device"))
 
@@ -273,6 +308,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional existing replay directory.")
     parser.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional checkpoint to resume from.")
+    parser.add_argument(
+        "--allow-overwrite-existing-output",
+        action="store_true",
+        help="Allow overwriting an existing run directory when not resuming.",
+    )
     return parser
 
 
@@ -285,6 +325,7 @@ def main() -> None:
         args.output_dir,
         replay_dir=args.replay_dir,
         resume_checkpoint=args.resume_checkpoint,
+        allow_overwrite_existing_output=args.allow_overwrite_existing_output,
     )
     print(summary)
 

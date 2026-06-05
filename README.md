@@ -1,3 +1,14 @@
+---
+license: mit
+tags:
+- reinforcement-learning
+- model-based-rl
+- world-model
+- minigrid
+- fourrooms
+- planning
+---
+
 # MiniDreamer
 
 MiniDreamer is a PlaNet-style world model project for `MiniGrid-FourRooms-v0`. It learns a recurrent latent dynamics model from partial RGB observations, predicts reward and episode termination, and uses discrete CEM planning in latent space.
@@ -11,7 +22,7 @@ The repository contains:
 - PPO baseline entrypoint with a MiniGrid-compatible CNN feature extractor
 - Evaluation code, configs, scripts, tests, and project documentation
 
-A complete training run has been executed. A summary is recorded in [results.md](/Users/patryktargosinski/minidreamer/results.md), while run artifacts remain gitignored under `artifacts/world_model/`.
+A complete baseline training run has been executed. A summary is recorded in [results.md](/Users/patryktargosinski/minidreamer/results.md), while the frozen baseline artifacts remain gitignored under `artifacts/world_model/`.
 
 ## Layout
 
@@ -50,6 +61,12 @@ World-model pipeline:
 ./scripts/train_world_model.sh
 ```
 
+By default, the script writes new experiments to `artifacts/world_model_experiment/`. To choose a different experiment directory without touching the frozen baseline, set `MINIDREAMER_OUTPUT_DIR`:
+
+```bash
+MINIDREAMER_OUTPUT_DIR=artifacts/world_model_restricted_actions ./scripts/train_world_model.sh
+```
+
 Resume an interrupted world-model run from a checkpoint:
 
 ```bash
@@ -75,4 +92,7 @@ PPO baseline:
 ## Notes
 
 - The latest completed run summary is in [results.md](/Users/patryktargosinski/minidreamer/results.md).
-- Metrics, replay snapshots, and checkpoints are written to `artifacts/world_model/` and are intentionally gitignored.
+- The baseline run in `artifacts/world_model/` is intentionally frozen as the reference artifact.
+- New world-model experiments should write to separate directories under `artifacts/`.
+- The trainer refuses to overwrite an existing run directory unless you resume with `--resume-checkpoint` or explicitly pass `--allow-overwrite-existing-output`.
+- Metrics, replay snapshots, and checkpoints are intentionally gitignored.

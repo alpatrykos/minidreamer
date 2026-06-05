@@ -21,6 +21,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     planner_parser = subparsers.add_parser("planner", help="Evaluate a trained planner.")
     planner_parser.add_argument("--config", type=Path, required=True)
     planner_parser.add_argument("--checkpoint", type=Path, required=True)
+    planner_parser.add_argument(
+        "--random-action-fraction",
+        type=float,
+        default=0.0,
+        help="Optional evaluation-time action noise. Defaults to 0.0 for a clean planner evaluation.",
+    )
 
     world_model_parser = subparsers.add_parser("world-model", help="Evaluate held-out world model metrics.")
     world_model_parser.add_argument("--config", type=Path, required=True)
@@ -45,7 +51,14 @@ def main() -> None:
     model, _, metadata = load_world_model_checkpoint(args.checkpoint, action_dim=action_dim, map_location="cpu")
 
     if args.command == "planner":
-        print({"metadata": metadata, **evaluate_planner(config, model)})
+        print({
+            "metadata": metadata,
+            **evaluate_planner(
+                config,
+                model,
+                random_action_fraction=args.random_action_fraction,
+            ),
+        })
         return
 
     replay = ReplayBuffer.load(args.replay_dir)

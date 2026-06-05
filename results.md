@@ -2,7 +2,7 @@
 
 ## Status
 
-A full world-model training run completed on `2026-04-21` on Apple Silicon using the `mps` backend. Final world-model summaries now come from `artifacts/world_model/metrics/run_summary.json` and `artifacts/world_model/metrics/final_eval_latest.json`, the PPO baseline summary comes from `artifacts/ppo/metrics/run_summary.json`, and generated figures live under `plots/`.
+A baseline world-model training run completed on `2026-04-21` on Apple Silicon using the `mps` backend. This run is now frozen as the reference artifact under `artifacts/world_model/`. Final world-model summaries now come from `artifacts/world_model/metrics/run_summary.json`, `artifacts/world_model/metrics/final_eval_latest.json`, and `artifacts/world_model/metrics/planner_eval_latest_clean.json`, the PPO baseline summary comes from `artifacts/ppo/metrics/run_summary.json`, and generated figures live under `plots/`.
 
 ## Problem Statement
 
@@ -64,17 +64,21 @@ Open-loop rollout quality:
 - Done accuracy @1/@5/@10: `0.9880 / 0.9960 / 0.9973`
 - Reward error @1/@5/@10: `1.98e-6 / 1.83e-6 / 1.69e-6`
 
-Final explicit evaluation at `world_model_latest.pt`:
+Canonical clean final planner evaluation at `world_model_latest.pt`:
 
-- Evaluation budget: `5` planner episodes, `5` random episodes, `5` held-out world-model episodes
-- Planner success rate: `0.0`
-- Planner mean return: `0.0`
+- Evaluation budget: `100` planner episodes and `100` random episodes
+- Planner success rate: `0.04`
+- Planner mean return: `0.03415`
 - Planner median return: `0.0`
-- Planner mean episode length: `100.0`
-- Planner action entropy: `0.9468`
-- Final random baseline success rate: `0.0`
-- Final random baseline mean return: `0.0`
-- Final random baseline mean episode length: `100.0`
+- Planner mean episode length: `96.65`
+- Planner action entropy: `0.9142`
+- Final random baseline success rate: `0.03`
+- Final random baseline mean return: `0.02073`
+- Final random baseline mean episode length: `98.03`
+
+Small-sample final world-model diagnostics at `world_model_latest.pt`:
+
+- Evaluation budget: `5` held-out world-model episodes
 - Final reward MSE: `4.95e-6`
 - Final done BCE: `0.1513`
 - Final KL loss: `0.8833`
@@ -87,10 +91,10 @@ Final explicit evaluation at `world_model_latest.pt`:
 At roughly matched data budgets, the PPO baseline produced stronger direct control performance than the world-model planner:
 
 - PPO at `100000` env steps: `0.14` success rate, `0.1336` mean return, `86.71` mean episode length over `100` evaluation episodes.
-- Planner at `97124` env steps: `0.10` success rate, `0.0568` mean return, `94.8` mean episode length.
-- Final explicit planner eval at `100004` env steps: `0.0` success rate and `0.0` mean return over `5` episodes.
+- Final clean planner eval at `100004` env steps: `0.04` success rate, `0.03415` mean return, `96.65` mean episode length over `100` evaluation episodes.
+- Final clean random eval at `100004` env steps: `0.03` success rate, `0.02073` mean return, `98.03` mean episode length over `100` evaluation episodes.
 
-The predictive model stayed numerically strong through the end of training, but that did not translate into a robust planner win on FourRooms at this training budget. The final latest-checkpoint planner evaluation should be treated as high-variance because it uses only `5` episodes.
+The predictive model stayed numerically strong through the end of training, but that did not translate into a robust planner win on FourRooms at this training budget. After removing evaluation-time action noise, the final planner is slightly better than random, but still clearly below PPO.
 
 ## Ablations
 
@@ -100,11 +104,13 @@ No ablation runs have been recorded yet.
 
 - The initial long run stopped near `90021` env steps when the local machine hit severe disk pressure.
 - Training was resumed successfully from `artifacts/world_model/checkpoints/world_model_env_steps_90021.pt` after adding checkpoint-resume support to the trainer.
-- Only one scheduled planner evaluation row is persisted in `eval_metrics.jsonl`. The resumed segment completed without crossing another configured evaluation boundary before the final save, so the end-of-run planner metrics are stored separately in `final_eval_latest.json`.
+- Only one scheduled planner evaluation row is persisted in `eval_metrics.jsonl`. The resumed segment completed without crossing another configured evaluation boundary before the final save, so the end-of-run planner metrics are stored separately in `final_eval_latest.json` and `planner_eval_latest_clean.json`.
+- The scheduled planner row in `eval_metrics.jsonl` and the planner section inside `final_eval_latest.json` were recorded before the evaluation-noise fix. They are kept for provenance, but `planner_eval_latest_clean.json` is the canonical final planner result.
 
 ## Visualizations
 
-- Generated from `artifacts/world_model/metrics/train_metrics.jsonl` and `artifacts/world_model/metrics/eval_metrics.jsonl` using `scripts/generate_results_plots.py`.
+- Generated from `artifacts/world_model/metrics/train_metrics.jsonl`, `artifacts/world_model/metrics/eval_metrics.jsonl`, `artifacts/world_model/metrics/final_eval_latest.json`, and `artifacts/world_model/metrics/planner_eval_latest_clean.json` using `scripts/generate_results_plots.py`.
+- The success-rate chart uses the clean final planner evaluation for the last point.
 - `plots/learning_curves.png`
 - `plots/success_rate_vs_env_steps.png`
 - `plots/model_error_vs_rollout_horizon.png`
@@ -115,6 +121,7 @@ No ablation runs have been recorded yet.
 - Replay: `artifacts/world_model/replay/`
 - Checkpoints: `artifacts/world_model/checkpoints/`
 - Final checkpoint: `artifacts/world_model/checkpoints/world_model_latest.pt`
+- Canonical clean final planner eval: `artifacts/world_model/metrics/planner_eval_latest_clean.json`
 - PPO metrics: `artifacts/ppo/metrics/`
 - PPO checkpoint: `artifacts/ppo/checkpoints/ppo_latest.zip`
 - Generated plots: `plots/`
