@@ -308,6 +308,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional existing replay directory.")
     parser.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional checkpoint to resume from.")
+    parser.add_argument("--device", type=str, default=None, help="Override training.device from the config for this run.")
     parser.add_argument(
         "--allow-overwrite-existing-output",
         action="store_true",
@@ -320,6 +321,8 @@ def main() -> None:
     parser = build_arg_parser()
     args = parser.parse_args()
     config = load_config(args.config)
+    if args.device is not None:
+        config = merge_dicts(config, {"training": {"device": args.device}})
     summary = run_training(
         config,
         args.output_dir,

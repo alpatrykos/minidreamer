@@ -32,6 +32,7 @@ minidreamer-collect-random = "minidreamer.data.collect_random:main"
 minidreamer-train-world-model = "train_world_model:main"
 minidreamer-evaluate = "evaluate:main"
 minidreamer-train-ppo = "minidreamer.baselines.train_ppo:main"
+minidreamer-train-runpod = "minidreamer.remote.runpod:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

@@ -67,6 +67,25 @@ By default, the script writes new experiments to `artifacts/world_model_experime
 MINIDREAMER_OUTPUT_DIR=artifacts/world_model_restricted_actions ./scripts/train_world_model.sh
 ```
 
+Run the world-model pipeline on a RunPod GPU Pod:
+
+```bash
+RUNPOD_API_KEY=... ./scripts/train_world_model_runpod.sh
+```
+
+The remote wrapper creates a RunPod Pod from
+[configs/remote/runpod_world_model.yaml](/Users/patryktargosinski/minidreamer/configs/remote/runpod_world_model.yaml),
+uploads a git-visible source snapshot, runs the existing world-model trainer
+with `--device cuda`, downloads the remote run directory into
+`artifacts/world_model_runpod/`, and terminates the Pod unless `--keep-pod` is
+passed. The workflow expects SSH keys at `~/.ssh/id_ed25519(.pub)` by default.
+Use a dry run to inspect the Pod payload and remote shell script without
+contacting RunPod:
+
+```bash
+./scripts/train_world_model_runpod.sh --dry-run
+```
+
 Ablation matrix:
 
 ```bash

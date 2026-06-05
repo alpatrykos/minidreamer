@@ -1,0 +1,274 @@
+import io
+import json
+import sys
+import tarfile
+import urllib.error
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+
+import train_world_model
+from minidreamer.remote import runpod
+
+
+def minimal_remote_config() -> dict:
+    return {
+        "provider": "runpod",
+        "pod": {
+            "name_prefix": "test-minidreamer",
+            "image": "runpod/pytorch:test",
+            "gpu_type": "NVIDIA GeForce RTX 4090",
+            "gpu_count": 1,
+            "cloud_type": "SECURE",
+            "container_disk_gb": 50,
+            "volume_gb": 80,
+            "volume_mount_path": "/workspace",
+            "ports": ["22/tcp"],
+        },
+        "ssh": {"user": "root"},
+        "remote": {
+            "python": "python3.11",
+            "source_dir": "/workspace/src",
+            "archive_path": "/workspace/source.tar.gz",
+            "runs_root": "/workspace/runs",
+        },
+    }
+
+
+def test_train_world_model_main_applies_device_override(monkeypatch, tmp_path: Path):
+    captured: dict = {}
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_world_model.py",
+            "--config",
+            str(tmp_path / "config.yaml"),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--device",
+            "cuda",
+        ],
+    )
+    monkeypatch.setattr(train_world_model, "load_config", lambda path: {"training": {"device": None}})
+    monkeypatch.setattr(
+        train_world_model,
+        "run_training",
+        lambda config, *args, **kwargs: captured.setdefault("config", config) or {"ok": True},
+    )
+
+    train_world_model.main()
+
+    assert captured["config"]["training"]["device"] == "cuda"
+
+
+def test_build_pod_payload_uses_runpod_gpu_and_ssh_public_key():
+    payload = runpod.build_pod_payload(minimal_remote_config(), "ssh-ed25519 example", "testrun")
+
+    assert payload["name"] == "test-minidreamer-testrun"
+    assert payload["computeType"] == "GPU"
+    assert payload["cloudType"] == "SECURE"
+    assert payload["imageName"] == "runpod/pytorch:test"
+    assert payload["gpuTypeIds"] == ["NVIDIA GeForce RTX 4090"]
+    assert payload["gpuCount"] == 1
+    assert payload["ports"] == ["22/tcp"]
+    assert payload["supportPublicIp"] is True
+    assert payload["env"]["SSH_PUBLIC_KEY"] == "ssh-ed25519 example"
+    assert payload["env"]["PUBLIC_KEY"] == "ssh-ed25519 example"
+    assert "RUNPOD_API_KEY" not in json.dumps(payload)
+
+
+def test_redact_for_manifest_keeps_public_key_but_removes_secrets():
+    redacted = runpod.redact_for_manifest(
+        {
+            "env": {
+                "PUBLIC_KEY": "ssh-ed25519 example",
+                "RUNPOD_API_KEY": "secret",
+                "HF_TOKEN": "token",
+                "DATABASE_PASSWORD": "password",
+            }
+        }
+    )
+
+    assert redacted["env"]["PUBLIC_KEY"] == "ssh-ed25519 example"
+    assert redacted["env"]["RUNPOD_API_KEY"] == "<redacted>"
+    assert redacted["env"]["HF_TOKEN"] == "<redacted>"
+    assert redacted["env"]["DATABASE_PASSWORD"] == "<redacted>"
+
+
+def test_parse_ssh_target_accepts_public_ip_and_port_mapping():
+    pod = {"publicIp": "203.0.113.7", "portMappings": {"22": 19122}}
+
+    target = runpod.parse_ssh_target(pod, "root")
+
+    assert target == runpod.SshTarget(host="203.0.113.7", port=19122, user="root")
+
+
+def test_create_source_archive_excludes_local_artifacts(tmp_path: Path):
+    repo_root = tmp_path
+    (repo_root / "src").mkdir()
+    (repo_root / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    (repo_root / "README.md").write_text("# test\n", encoding="utf-8")
+    archive_path = tmp_path / "source.tar.gz"
+
+    metadata = runpod.create_source_archive(
+        repo_root,
+        archive_path,
+        file_paths=[
+            "src/app.py",
+            "README.md",
+            ".git/config",
+            ".venv/lib/site.py",
+            "artifacts/run/checkpoint.pt",
+            "logs/train.log",
+            "metrics/run_summary.json",
+            "__pycache__/app.cpython-311.pyc",
+            ".DS_Store",
+        ],
+    )
+
+    with tarfile.open(archive_path, "r:gz") as tar:
+        names = set(tar.getnames())
+
+    assert metadata["file_count"] == 2
+    assert "src/app.py" in names
+    assert "README.md" in names
+    assert runpod.SNAPSHOT_MANIFEST_NAME in names
+    assert "artifacts/run/checkpoint.pt" not in names
+    assert ".venv/lib/site.py" not in names
+
+
+def test_remote_training_script_forces_cuda_device():
+    script = runpod.build_remote_training_script(
+        minimal_remote_config(),
+        config_path="configs/fourrooms_world_model.yaml",
+        run_name="testrun",
+    )
+
+    assert "python3.11 -m venv --system-site-packages .venv" in script
+    assert "torch.cuda.is_available()" in script
+    assert "--config configs/fourrooms_world_model.yaml" in script
+    assert "--device cuda" in script
+    assert "/workspace/runs/testrun/logs/remote_train.log" in script
+
+
+def test_ssh_scp_and_rsync_commands_include_key_port_and_strict_options(tmp_path: Path):
+    key = tmp_path / "id_ed25519"
+    target = runpod.SshTarget(host="203.0.113.7", port=19122, user="root")
+
+    ssh = runpod.ssh_command(target, key, strict_host_key_checking=False, remote_command="true")
+    scp = runpod.scp_upload_command(
+        tmp_path / "source.tar.gz",
+        target,
+        key,
+        strict_host_key_checking=False,
+        remote_path="/workspace/source.tar.gz",
+    )
+    rsync = runpod.rsync_download_command(
+        target,
+        key,
+        strict_host_key_checking=False,
+        remote_dir="/workspace/out",
+        local_dir=tmp_path / "out",
+    )
+
+    assert ssh[:4] == ["ssh", "-p", "19122", "-i"]
+    assert f"root@{target.host}" in ssh
+    assert "StrictHostKeyChecking=no" in ssh
+    assert scp[:4] == ["scp", "-P", "19122", "-i"]
+    assert scp[-1] == "root@203.0.113.7:/workspace/source.tar.gz"
+    assert rsync[:3] == ["rsync", "-az", "-e"]
+    assert rsync[-2] == "root@203.0.113.7:/workspace/out/"
+
+
+def test_runpod_client_sends_bearer_auth_and_json(monkeypatch):
+    seen: dict = {}
+
+    class FakeResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"podId": "pod-123"}'
+
+    def fake_urlopen(request, timeout):
+        seen["url"] = request.full_url
+        seen["method"] = request.get_method()
+        seen["headers"] = dict(request.header_items())
+        seen["payload"] = json.loads(request.data.decode("utf-8"))
+        seen["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(runpod.urllib.request, "urlopen", fake_urlopen)
+
+    client = runpod.RunPodClient(api_key="secret", api_base="https://example.test/v1", timeout_seconds=12)
+    response = client.create_pod({"name": "test"})
+
+    assert response == {"podId": "pod-123"}
+    assert seen["url"] == "https://example.test/v1/pods"
+    assert seen["method"] == "POST"
+    assert seen["headers"]["Authorization"] == "Bearer secret"
+    assert seen["headers"]["Content-type"] == "application/json"
+    assert seen["payload"] == {"name": "test"}
+    assert seen["timeout"] == 12
+
+
+def test_runpod_client_raises_api_error_with_response_body(monkeypatch):
+    def fake_urlopen(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            400,
+            "bad request",
+            hdrs={},
+            fp=io.BytesIO(b'{"error": "invalid gpu"}'),
+        )
+
+    monkeypatch.setattr(runpod.urllib.request, "urlopen", fake_urlopen)
+    client = runpod.RunPodClient(api_key="secret", api_base="https://example.test/v1")
+
+    with pytest.raises(runpod.RunPodApiError, match="invalid gpu"):
+        client.create_pod({"name": "test"})
+
+
+def test_dry_run_does_not_require_api_or_ssh_keys(tmp_path: Path, monkeypatch, capsys):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "train.yaml").write_text("training: {device: null}\n", encoding="utf-8")
+    remote_config = tmp_path / "remote.yaml"
+    remote_config.write_text(
+        """
+provider: runpod
+pod:
+  name_prefix: dry-run
+ssh:
+  public_key_path: missing.pub
+remote: {}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
+
+    summary = runpod.run_remote_training(
+        Namespace(
+            remote_config=remote_config,
+            config=tmp_path / "configs" / "train.yaml",
+            output_dir=tmp_path / "out",
+            run_name="testrun",
+            keep_pod=False,
+            dry_run=True,
+            api_key_env="RUNPOD_API_KEY",
+            api_base=runpod.RUNPOD_API_BASE,
+        )
+    )
+
+    captured = capsys.readouterr()
+    assert summary["dry_run"] is True
+    assert "remote_training_script" in captured.out
+    assert "--device cuda" in captured.out

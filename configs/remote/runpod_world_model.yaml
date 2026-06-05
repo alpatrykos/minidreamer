@@ -1,0 +1,37 @@
+provider: runpod
+
+pod:
+  name_prefix: minidreamer-world-model
+  image: runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu
+  gpu_type: NVIDIA GeForce RTX 4090
+  gpu_count: 1
+  gpu_type_priority: availability
+  cloud_type: SECURE
+  container_disk_gb: 50
+  volume_gb: 80
+  volume_mount_path: /workspace
+  ports:
+    - 22/tcp
+  support_public_ip: true
+  min_vcpu_per_gpu: 2
+  min_ram_per_gpu: 8
+
+ssh:
+  user: root
+  private_key_path: ~/.ssh/id_ed25519
+  public_key_path: ~/.ssh/id_ed25519.pub
+  strict_host_key_checking: false
+  max_wait_seconds: 900
+  poll_interval_seconds: 10
+
+remote:
+  python: python3.11
+  source_dir: /workspace/minidreamer-src
+  archive_path: /workspace/minidreamer-source.tar.gz
+  runs_root: /workspace/minidreamer-runs
+  pip_install_args:
+    - -e
+    - .
+
+cleanup:
+  terminate_pod: true

@@ -19,6 +19,7 @@ try:
     from stable_baselines3.common.vec_env import DummyVecEnv
 except ImportError as exc:  # pragma: no cover - exercised only when dependency is missing.
     PPO = None
+    BaseFeaturesExtractor = nn.Module
     IMPORT_ERROR = exc
 else:
     IMPORT_ERROR = None
@@ -26,6 +27,10 @@ else:
 
 class MiniGridCNNExtractor(BaseFeaturesExtractor):
     def __init__(self, observation_space: gym.spaces.Box, features_dim: int = 256) -> None:
+        if IMPORT_ERROR is not None:
+            raise ImportError(
+                "stable-baselines3 is required for PPO training."
+            ) from IMPORT_ERROR
         super().__init__(observation_space, features_dim)
         if len(observation_space.shape) != 3:
             raise ValueError(f"Expected 3D image observations, got {observation_space.shape}.")
