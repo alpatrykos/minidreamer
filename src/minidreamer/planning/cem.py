@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 import torch.nn.functional as F
@@ -16,6 +16,8 @@ class PlannerOutput:
     score: float
     policy: torch.Tensor
     entropy: float
+    predicted_rewards: list[float] = field(default_factory=list)
+    predicted_done_probs: list[float] = field(default_factory=list)
 
 
 class DiscreteCEMPlanner:
@@ -93,11 +95,20 @@ class DiscreteCEMPlanner:
         if best_sequence is None:
             raise RuntimeError("CEM planner failed to sample any action sequence.")
         entropy = float((-(probs * probs.clamp_min(1e-8).log()).sum(dim=-1)).mean().detach().cpu())
+        selected_rollout = self.world_model.score_action_sequences(
+            state,
+            best_sequence.unsqueeze(0),
+            discount=self.discount,
+            use_done_mask=self.use_done_mask,
+        )
+        reward_pred = selected_rollout.get("reward_pred")
+        done_prob = selected_rollout.get("done_prob")
         return PlannerOutput(
             action=int(best_sequence[0].item()),
             sequence=[int(action.item()) for action in best_sequence],
             score=float(best_score.detach().cpu()),
             policy=probs.detach().cpu(),
             entropy=entropy,
+            predicted_rewards=reward_pred.squeeze(0).detach().cpu().tolist() if reward_pred is not None else [],
+            predicted_done_probs=done_prob.squeeze(0).detach().cpu().tolist() if done_prob is not None else [],
         )
-

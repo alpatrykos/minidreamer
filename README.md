@@ -100,6 +100,7 @@ options come after it:
 ```bash
 ./scripts/eval_planner.sh /path/to/checkpoint.pt /path/to/replay \
   --random-action-fraction 0.0 \
+  --diagnostics-output artifacts/world_model/metrics/planner_diagnostics.json \
   --world-model-args --split test
 ```
 
