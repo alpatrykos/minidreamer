@@ -92,6 +92,26 @@ def test_offline_exp1_config_matches_base_except_beta_recon():
     assert exp1["offline"]["eval_every_updates"] == [1000, 2000, 3000, 5000, 7500, 10000]
 
 
+def test_offline_exp1b_config_matches_exp1_except_beta_recon_and_schedule():
+    exp1 = load_config("configs/experiments/offline_exp1_beta_recon_100.yaml")
+    exp1b = load_config("configs/experiments/offline_exp1b_beta_recon_6144.yaml")
+
+    assert exp1b["project"]["seed"] == exp1["project"]["seed"] == 0
+    assert exp1b["env"] == exp1["env"]
+    assert exp1b["replay"] == exp1["replay"]
+    assert exp1b["model"] == exp1["model"]
+    assert exp1b["planner"] == exp1["planner"]
+
+    for key, val in exp1["training"].items():
+        if key == "beta_recon":
+            assert exp1b["training"][key] == 6144.0
+        else:
+            assert exp1b["training"][key] == val
+
+    assert exp1b["offline"]["max_updates"] == 3000
+    assert exp1b["offline"]["eval_every_updates"] == [500, 1000, 2000, 3000]
+
+
 def test_offline_trainer_preserves_frozen_replay_and_writes_logs(tmp_path: Path):
     replay_dir = tmp_path / "frozen_replay"
     output_dir = tmp_path / "offline_out"

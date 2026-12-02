@@ -1,0 +1,16 @@
+extends: ./offline_exp1_beta_recon_100.yaml
+
+project:
+  name: minidreamer-fourrooms-offline-exp1b-beta-recon-6144
+  seed: 0
+
+training:
+  beta_recon: 6144.0
+
+offline:
+  max_updates: 3000
+  log_every_updates: 100
+  eval_every_updates: [500, 1000, 2000, 3000]
+  eval_splits: [val, test]
+  early_stopping:
+    enabled: false

@@ -226,6 +226,7 @@ def run_offline_training(
         "done_loss": [],
         "kl_loss": [],
         "raw_kl": [],
+        "grad_norm": [],
     }
 
     eval_history: list[dict[str, Any]] = []
@@ -247,7 +248,9 @@ def run_offline_training(
 
         optimizer.zero_grad(set_to_none=True)
         total_loss.backward()
-        clip_grad_norm_(model.parameters(), grad_clip_norm)
+        grad_norm = float(clip_grad_norm_(model.parameters(), grad_clip_norm).detach().cpu())
+        if not math.isfinite(grad_norm):
+            raise RuntimeError(f"Non-finite gradient norm encountered at update {update}: {grad_norm}.")
         optimizer.step()
         train_time_total += time.perf_counter() - step_start
         updates_completed = update
@@ -258,6 +261,7 @@ def run_offline_training(
         window_metrics["done_loss"].append(float(losses["done_loss"].cpu()))
         window_metrics["kl_loss"].append(float(losses["kl_loss"].cpu()))
         window_metrics["raw_kl"].append(float(losses["raw_kl"].cpu()))
+        window_metrics["grad_norm"].append(grad_norm)
 
         if update % resolved_log_every == 0 or update == resolved_max_updates:
             window_count = len(window_metrics["loss"])
@@ -270,6 +274,8 @@ def run_offline_training(
                 "done_loss": float(np.mean(window_metrics["done_loss"])),
                 "kl_loss": float(np.mean(window_metrics["kl_loss"])),
                 "raw_kl": float(np.mean(window_metrics["raw_kl"])),
+                "grad_norm_mean": float(np.mean(window_metrics["grad_norm"])),
+                "grad_norm_max": float(np.max(window_metrics["grad_norm"])),
                 "updates_per_sec": float(window_count / window_elapsed),
                 "cumulative_train_updates_per_sec": float(update / max(1e-9, train_time_total)),
                 "elapsed_sec": float(time.perf_counter() - wall_start),
@@ -280,6 +286,7 @@ def run_offline_training(
                 f"loss={train_row['loss']:.4f} recon={train_row['recon_loss']:.5f} "
                 f"rew={train_row['reward_loss']:.5f} done={train_row['done_loss']:.4f} "
                 f"kl={train_row['kl_loss']:.4f} raw_kl={train_row['raw_kl']:.4f} "
+                f"gnorm={train_row['grad_norm_mean']:.2f}/{train_row['grad_norm_max']:.2f} "
                 f"ups={train_row['updates_per_sec']:.2f}",
                 flush=True,
             )
