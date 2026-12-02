@@ -151,14 +151,50 @@ class WorldModel(nn.Module):
         outputs = self.observe_sequence(batch["obs"], batch["actions"], sample=True)
         training_cfg = config["training"]
         rewards = batch["rewards"]
-        done = batch["done"]
         mask = batch["mask"]
 
-        reward_loss = masked_mean(F.mse_loss(outputs.reward_pred, rewards, reduction="none"), mask)
-        done_loss = masked_mean(
-            F.binary_cross_entropy_with_logits(outputs.done_logits, done, reduction="none"),
-            mask,
-        )
+        reward_sq_err = F.mse_loss(outputs.reward_pred, rewards, reduction="none")
+        reward_pos_weight = float(training_cfg.get("reward_pos_weight", 1.0))
+        if reward_pos_weight != 1.0:
+            reward_weights = torch.where(
+                rewards > 0.0,
+                torch.full_like(rewards, reward_pos_weight),
+                torch.ones_like(rewards),
+            )
+            reward_loss = masked_mean(reward_sq_err * reward_weights, mask)
+        else:
+            reward_loss = masked_mean(reward_sq_err, mask)
+
+        done_target_name = str(training_cfg.get("done_target", "done"))
+        if done_target_name == "done":
+            done_target = batch["done"]
+        elif done_target_name == "terminated":
+            if "terminated" not in batch:
+                raise KeyError("Batch must include 'terminated' when training.done_target == 'terminated'.")
+            done_target = batch["terminated"]
+        else:
+            raise ValueError(f"Unsupported training.done_target: {done_target_name!r}")
+
+        done_pos_weight = float(training_cfg.get("done_pos_weight", 1.0))
+        if done_pos_weight != 1.0:
+            pos_weight_tensor = torch.tensor(
+                done_pos_weight,
+                dtype=outputs.done_logits.dtype,
+                device=outputs.done_logits.device,
+            )
+            done_bce_weighted = F.binary_cross_entropy_with_logits(
+                outputs.done_logits,
+                done_target,
+                pos_weight=pos_weight_tensor,
+                reduction="none",
+            )
+            done_loss = masked_mean(done_bce_weighted, mask)
+        else:
+            done_loss = masked_mean(
+                F.binary_cross_entropy_with_logits(outputs.done_logits, done_target, reduction="none"),
+                mask,
+            )
+
         kl_per_step = self.rssm.kl_divergence(
             outputs.post_mean,
             outputs.post_std,
@@ -171,7 +207,17 @@ class WorldModel(nn.Module):
 
         if outputs.reconstructions is not None and training_cfg.get("beta_recon", 0.0) > 0.0:
             recon_target = batch["obs"][:, 1:]
-            recon_error = F.mse_loss(outputs.reconstructions, recon_target, reduction="none").mean(dim=(2, 3, 4))
+            pixel_sq_err = F.mse_loss(outputs.reconstructions, recon_target, reduction="none")
+            recon_chroma_weight = float(training_cfg.get("recon_chroma_weight", 0.0))
+            if recon_chroma_weight > 0.0:
+                chroma = (
+                    recon_target.max(dim=-3, keepdim=True).values
+                    - recon_target.min(dim=-3, keepdim=True).values
+                )
+                pixel_weights = 1.0 + recon_chroma_weight * chroma
+                recon_error = (pixel_sq_err * pixel_weights).mean(dim=(2, 3, 4))
+            else:
+                recon_error = pixel_sq_err.mean(dim=(2, 3, 4))
             recon_loss = masked_mean(recon_error, mask)
         else:
             recon_loss = torch.zeros((), device=self.device)
@@ -189,8 +235,8 @@ class WorldModel(nn.Module):
             "kl_loss": kl_loss.detach(),
             "raw_kl": raw_kl.detach(),
             "recon_loss": recon_loss.detach(),
-            "reward_mse": F.mse_loss(outputs.reward_pred, rewards, reduction="none").mul(mask).sum() / mask.sum().clamp_min(1.0),
-            "done_bce": F.binary_cross_entropy_with_logits(outputs.done_logits, done, reduction="none").mul(mask).sum() / mask.sum().clamp_min(1.0),
+            "reward_mse": reward_sq_err.mul(mask).sum() / mask.sum().clamp_min(1.0),
+            "done_bce": F.binary_cross_entropy_with_logits(outputs.done_logits, done_target, reduction="none").mul(mask).sum() / mask.sum().clamp_min(1.0),
         }
 
     def posterior_step(

@@ -6,16 +6,24 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
+import torch
 
 from minidreamer.config import load_config
 from minidreamer.data.replay_buffer import Episode, ReplayBuffer
+from minidreamer.models.world_model import WorldModel
 
 # Ensure scripts under src/ can be imported cleanly
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from train_world_model_offline import check_early_stopping, run_offline_training
+from train_world_model_offline import (
+    check_early_stopping,
+    run_offline_training,
+    sample_offline_batch,
+    sample_positive_sequences,
+)
 
 
 def _hash_directory(directory: Path) -> dict[str, str]:
@@ -110,6 +118,159 @@ def test_offline_exp1b_config_matches_exp1_except_beta_recon_and_schedule():
 
     assert exp1b["offline"]["max_updates"] == 3000
     assert exp1b["offline"]["eval_every_updates"] == [500, 1000, 2000, 3000]
+
+
+def test_offline_exp2_config_matches_exp1_except_exp2_overrides():
+    exp1 = load_config("configs/experiments/offline_exp1_beta_recon_100.yaml")
+    exp2 = load_config("configs/experiments/offline_exp2_chroma_pos_term.yaml")
+
+    assert exp2["project"]["seed"] == exp1["project"]["seed"] == 0
+    assert exp2["env"] == exp1["env"]
+    assert exp2["replay"] == exp1["replay"]
+    assert exp2["model"] == exp1["model"]
+    assert exp2["planner"] == exp1["planner"]
+
+    assert exp2["training"]["beta_recon"] == 100.0
+    assert exp2["training"]["recon_chroma_weight"] == 50.0
+    assert exp2["training"]["beta_reward"] == 50.0
+    assert exp2["training"]["reward_pos_weight"] == 10.0
+    assert exp2["training"]["done_target"] == "terminated"
+    assert exp2["training"]["done_pos_weight"] == 20.0
+    assert exp2["training"]["free_nats"] == 1.0
+    assert exp2["training"]["beta_kl"] == 1.0
+    assert exp2["training"]["lr"] == exp1["training"]["lr"]
+    assert exp2["offline"]["positive_sequence_fraction"] == 0.25
+    assert exp2["offline"]["max_updates"] == 3000
+    assert exp2["offline"]["eval_every_updates"] == [500, 1000, 1500, 2000, 3000]
+    assert exp2["offline"]["save_eval_checkpoints"] is True
+    assert exp2["offline"]["log_train_positive_calibration"] is True
+
+
+def test_chroma_weighted_recon_loss_behavior():
+    torch.manual_seed(0)
+    model = WorldModel(action_dim=7, embedding_dim=16, deter_dim=16, stoch_dim=4, hidden_dim=16, use_decoder=True)
+
+    # Grayscale observations: chroma == 0 everywhere, so recon_chroma_weight=50 must equal weight=0
+    gray_val = torch.full((2, 5, 1, 64, 64), 0.3)
+    gray_obs = gray_val.repeat(1, 1, 3, 1, 1)
+    actions = torch.zeros((2, 4), dtype=torch.long)
+    base_batch = {
+        "obs": gray_obs,
+        "actions": actions,
+        "rewards": torch.zeros((2, 4)),
+        "terminated": torch.zeros((2, 4)),
+        "done": torch.zeros((2, 4)),
+        "mask": torch.ones((2, 4)),
+    }
+    cfg_zero = {"training": {"beta_recon": 100.0, "recon_chroma_weight": 0.0, "beta_kl": 1.0, "free_nats": 1.0}}
+    cfg_chroma = {"training": {"beta_recon": 100.0, "recon_chroma_weight": 50.0, "beta_kl": 1.0, "free_nats": 1.0}}
+
+    torch.manual_seed(42)
+    l_gray_0 = model.compute_losses(base_batch, cfg_zero)["recon_loss"]
+    torch.manual_seed(42)
+    l_gray_50 = model.compute_losses(base_batch, cfg_chroma)["recon_loss"]
+    assert float(l_gray_0) == pytest.approx(float(l_gray_50), rel=1e-6, abs=1e-7)
+
+    # Add a saturated green patch: chroma > 0 so weighted recon_loss must strictly exceed unweighted recon_loss
+    colored_obs = gray_obs.clone()
+    colored_obs[:, :, 1, 10:20, 10:20] = 0.95
+    colored_batch = {**base_batch, "obs": colored_obs}
+    torch.manual_seed(42)
+    l_col_0 = model.compute_losses(colored_batch, cfg_zero)["recon_loss"]
+    torch.manual_seed(42)
+    l_col_50 = model.compute_losses(colored_batch, cfg_chroma)["recon_loss"]
+    assert float(l_col_50) > float(l_col_0) * 1.5
+
+
+def test_done_target_terminated_and_class_weights():
+    torch.manual_seed(0)
+    model = WorldModel(action_dim=7, embedding_dim=16, deter_dim=16, stoch_dim=4, hidden_dim=16, use_decoder=False)
+    obs = torch.zeros((2, 5, 3, 64, 64))
+    actions = torch.zeros((2, 4), dtype=torch.long)
+    rewards = torch.zeros((2, 4))
+    rewards[0, 3] = 0.8
+    terminated = torch.zeros((2, 4))
+    terminated[0, 3] = 1.0
+    truncated = torch.zeros((2, 4))
+    truncated[1, 3] = 1.0
+
+    batch_with_trunc = {
+        "obs": obs,
+        "actions": actions,
+        "rewards": rewards,
+        "terminated": terminated,
+        "truncated": truncated,
+        "done": torch.maximum(terminated, truncated),
+        "mask": torch.ones((2, 4)),
+    }
+    batch_no_trunc = {
+        **batch_with_trunc,
+        "truncated": torch.zeros((2, 4)),
+        "done": terminated.clone(),
+    }
+
+    cfg_term = {"training": {"done_target": "terminated", "done_pos_weight": 1.0, "reward_pos_weight": 1.0}}
+    torch.manual_seed(7)
+    l1 = model.compute_losses(batch_with_trunc, cfg_term)["done_loss"]
+    torch.manual_seed(7)
+    l2 = model.compute_losses(batch_no_trunc, cfg_term)["done_loss"]
+    assert float(l1) == pytest.approx(float(l2), rel=1e-6, abs=1e-7)
+
+    # Higher done_pos_weight and reward_pos_weight must increase their respective losses when positives are present
+    cfg_weighted = {"training": {"done_target": "terminated", "done_pos_weight": 20.0, "reward_pos_weight": 10.0}}
+    torch.manual_seed(7)
+    base_losses = model.compute_losses(batch_with_trunc, cfg_term)
+    torch.manual_seed(7)
+    weighted_losses = model.compute_losses(batch_with_trunc, cfg_weighted)
+    assert float(weighted_losses["done_loss"]) > float(base_losses["done_loss"])
+    assert float(weighted_losses["reward_loss"]) > float(base_losses["reward_loss"])
+
+
+def test_randomized_offset_positive_oversampling():
+    replay = ReplayBuffer(capacity_episodes=16, sequence_length=16, batch_size=32, split_seed=0)
+    rng = np.random.default_rng(11)
+    for ep_id in range(6):
+        length = 40
+        obs = np.zeros((length + 1, 64, 64, 3), dtype=np.float32)
+        actions = np.zeros(length, dtype=np.int64)
+        rewards = np.zeros(length, dtype=np.float32)
+        terminated = np.zeros(length, dtype=np.float32)
+        truncated = np.zeros(length, dtype=np.float32)
+        done = np.zeros(length, dtype=np.float32)
+        if ep_id < 2:
+            rewards[-1] = 0.7
+            terminated[-1] = 1.0
+            done[-1] = 1.0
+        else:
+            truncated[-1] = 1.0
+            done[-1] = 1.0
+        replay.episodes[ep_id] = Episode(
+            episode_id=ep_id,
+            obs=obs,
+            actions=actions,
+            rewards=rewards,
+            terminated=terminated,
+            truncated=truncated,
+            done=done,
+            split="train",
+        )
+        replay.episode_order.append(ep_id)
+        replay.next_episode_id = ep_id + 1
+
+    pos_batch = sample_positive_sequences(replay, batch_size=64, rng=rng, split="train")
+    offsets = []
+    for idx in range(64):
+        valid_pos = np.where((pos_batch["rewards"][idx] > 0.0) & (pos_batch["mask"][idx] > 0.5))[0]
+        assert valid_pos.size == 1
+        offsets.append(int(valid_pos[0]))
+    # Must span many randomized offsets across [0, seq_len - 1], not fixed at last index
+    assert len(set(offsets)) >= 8
+    assert min(offsets) < 5 and max(offsets) > 10
+
+    cfg = {"replay": {"batch_size": 32}, "offline": {"positive_sequence_fraction": 0.25}}
+    mixed = sample_offline_batch(replay, cfg, rng)
+    pos_seq_count = int(np.sum(np.any((mixed["rewards"] > 0.0) & (mixed["mask"] > 0.5), axis=1)))
+    assert pos_seq_count >= 8
 
 
 def test_offline_trainer_preserves_frozen_replay_and_writes_logs(tmp_path: Path):

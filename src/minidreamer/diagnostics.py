@@ -701,6 +701,247 @@ def evaluate_near_goal_oracle(
     }
 
 
+def evaluate_positive_episodes_calibration(
+    model: WorldModel,
+    replay: ReplayBuffer,
+    split: str = "train",
+    green_excess_threshold: float = 0.25,
+    green_min_pixels: int = 20,
+    episode_batch_size: int = 16,
+) -> dict[str, Any]:
+    """Fast calibration check on all episodes with reward > 0 in a split (for train-vs-test gap)."""
+    device = model.device
+    model.eval()
+    pos_episodes = [
+        episode
+        for episode in replay.iter_episodes(split)
+        if bool(np.any(episode.rewards > 0.0))
+    ]
+    if not pos_episodes:
+        return {
+            "split": split,
+            "num_episodes": 0,
+            "num_transitions": 0,
+            "recon_mse": None,
+            "green_goal": {"goal_frame_count": 0, "mean_decoded_green_excess": None, "mean_true_green_excess": None},
+            "reward": compute_stratified_reward_calibration(np.empty(0), np.empty(0)),
+            "done": compute_stratified_done_calibration(np.empty(0), np.empty(0), np.empty(0), np.empty(0)),
+            "near_goal_oracle": {"match_count": 0, "total": 0, "match_rate": None, "mean_gt_rank": None},
+        }
+
+    episodes_sorted = sorted(pos_episodes, key=lambda ep: ep.length, reverse=True)
+    total_steps = 0
+    recon_sq_err_sum = 0.0
+    recon_elem_count = 0
+    goal_frame_count = 0
+    total_goal_pixels = 0
+    decoded_green_pixel_sum = 0.0
+    true_green_pixel_sum = 0.0
+
+    all_reward_pred: list[np.ndarray] = []
+    all_reward_true: list[np.ndarray] = []
+    all_done_logits: list[np.ndarray] = []
+    all_terminated: list[np.ndarray] = []
+    all_truncated: list[np.ndarray] = []
+    all_done: list[np.ndarray] = []
+
+    with torch.no_grad():
+        for chunk_start in range(0, len(episodes_sorted), episode_batch_size):
+            chunk = episodes_sorted[chunk_start : chunk_start + episode_batch_size]
+            obs, actions, lengths = _collate_episodes(chunk, device)
+            outputs = model.observe_sequence(obs, actions, sample=False)
+            for b_idx, (episode, steps) in enumerate(zip(chunk, lengths)):
+                total_steps += steps
+                if outputs.reconstructions is not None:
+                    target_obs = obs[b_idx, 1 : steps + 1]
+                    recon_obs = outputs.reconstructions[b_idx, :steps]
+                    recon_sq_err_sum += float(F.mse_loss(recon_obs, target_obs, reduction="sum").item())
+                    recon_elem_count += int(target_obs.numel())
+                    if target_obs.shape[1] == 3:
+                        true_excess = target_obs[:, 1] - torch.maximum(target_obs[:, 0], target_obs[:, 2])
+                        recon_excess = recon_obs[:, 1] - torch.maximum(recon_obs[:, 0], recon_obs[:, 2])
+                        goal_mask = true_excess > green_excess_threshold
+                        qualifying = goal_mask.sum(dim=(1, 2)) >= green_min_pixels
+                        if bool(qualifying.any()):
+                            q_mask = goal_mask[qualifying]
+                            goal_frame_count += int(qualifying.sum().item())
+                            total_goal_pixels += int(q_mask.sum().item())
+                            decoded_green_pixel_sum += float(recon_excess[qualifying][q_mask].sum().item())
+                            true_green_pixel_sum += float(true_excess[qualifying][q_mask].sum().item())
+
+                all_reward_pred.append(outputs.reward_pred[b_idx, :steps].cpu().numpy())
+                all_reward_true.append(episode.rewards)
+                all_done_logits.append(outputs.done_logits[b_idx, :steps].cpu().numpy())
+                all_terminated.append(episode.terminated)
+                all_truncated.append(episode.truncated)
+                all_done.append(episode.done)
+
+    oracle = evaluate_near_goal_oracle(model, replay, splits=(split,))
+    return {
+        "split": split,
+        "num_episodes": len(pos_episodes),
+        "num_transitions": total_steps,
+        "recon_mse": float(recon_sq_err_sum / recon_elem_count) if recon_elem_count > 0 else None,
+        "green_goal": {
+            "goal_frame_count": goal_frame_count,
+            "total_goal_pixels": total_goal_pixels,
+            "mean_decoded_green_excess": (
+                float(decoded_green_pixel_sum / total_goal_pixels) if total_goal_pixels > 0 else None
+            ),
+            "mean_true_green_excess": (
+                float(true_green_pixel_sum / total_goal_pixels) if total_goal_pixels > 0 else None
+            ),
+        },
+        "reward": compute_stratified_reward_calibration(
+            np.concatenate(all_reward_pred),
+            np.concatenate(all_reward_true),
+        ),
+        "done": compute_stratified_done_calibration(
+            np.concatenate(all_done_logits),
+            np.concatenate(all_terminated),
+            np.concatenate(all_truncated),
+            np.concatenate(all_done),
+        ),
+        "near_goal_oracle": {
+            "match_count": oracle["match_count"],
+            "total": oracle["total"],
+            "match_rate": oracle["match_rate"],
+            "mean_gt_rank": oracle["mean_gt_rank"],
+        },
+    }
+
+
+def _paint_green_goal_gray(obs_hwc: np.ndarray, excess_threshold: float = 0.25) -> tuple[np.ndarray, int]:
+    """Return a copy of HWC observations [..., H, W, 3] with green goal pixels painted gray (G := R)."""
+    painted = obs_hwc.copy()
+    green_excess = painted[..., 1] - np.maximum(painted[..., 0], painted[..., 2])
+    mask = green_excess > excess_threshold
+    pixels_painted = int(mask.sum())
+    if pixels_painted > 0:
+        painted[..., 1][mask] = painted[..., 0][mask]
+    return painted, pixels_painted
+
+
+def evaluate_green_goal_counterfactual(
+    model: WorldModel,
+    replay: ReplayBuffer,
+    splits: Iterable[str] = ("val", "test"),
+    excess_threshold: float = 0.25,
+) -> dict[str, Any]:
+    """Counterfactual k=1 probe: compare real green goal vs. green goal painted gray (G := R)."""
+    device = model.device
+    model.eval()
+    candidate_actions = torch.arange(model.action_dim, dtype=torch.long, device=device).unsqueeze(1)
+
+    episodes_out: list[dict[str, Any]] = []
+    real_matches = 0
+    gray_matches = 0
+
+    with torch.no_grad():
+        for split in splits:
+            for episode in replay.iter_episodes(split):
+                if not episode.success:
+                    continue
+                pos_indices = np.where(episode.rewards > 0.0)[0]
+                if pos_indices.size == 0:
+                    continue
+                goal_t = int(pos_indices[0])
+                gt_action = int(episode.actions[goal_t])
+                true_reward = float(episode.rewards[goal_t])
+
+                real_prefix = episode.obs[: goal_t + 1]
+                gray_prefix, total_pixels_painted = _paint_green_goal_gray(
+                    real_prefix, excess_threshold=excess_threshold
+                )
+                _, pixels_at_goal_t = _paint_green_goal_gray(
+                    real_prefix[goal_t : goal_t + 1], excess_threshold=excess_threshold
+                )
+
+                def _eval_prefix(obs_seq: np.ndarray) -> dict[str, Any]:
+                    if goal_t == 0:
+                        state = model.posterior_step(model.initial_state(1), None, obs_seq[0], sample=False)
+                    else:
+                        obs_t = torch.from_numpy(obs_seq[None]).permute(0, 1, 4, 2, 3).float().to(device)
+                        act_t = torch.from_numpy(episode.actions[:goal_t][None]).long().to(device)
+                        out = model.observe_sequence(obs_t, act_t, sample=False)
+                        state = out.states[-1]
+                    rollout = model.imagine_rollout(state, candidate_actions, sample=False)
+                    action_rewards = rollout["reward_pred"].squeeze(1).cpu().numpy()
+                    action_done_probs = torch.sigmoid(rollout["done_logits"].squeeze(1)).cpu().numpy()
+                    best_action = int(np.argmax(action_rewards))
+                    gt_rew = float(action_rewards[gt_action])
+                    gt_done = float(action_done_probs[gt_action])
+                    gt_rank = 1 + int(np.sum(action_rewards > gt_rew))
+                    matched = bool(best_action == gt_action and gt_rank == 1)
+                    return {
+                        "best_action": best_action,
+                        "gt_pred_reward": gt_rew,
+                        "gt_done_prob": gt_done,
+                        "gt_rank": gt_rank,
+                        "match": matched,
+                        "best_pred_reward": float(action_rewards[best_action]),
+                        "action_rewards": [float(v) for v in action_rewards],
+                        "action_done_probs": [float(v) for v in action_done_probs],
+                    }
+
+                real_res = _eval_prefix(real_prefix)
+                gray_res = _eval_prefix(gray_prefix)
+                if real_res["match"]:
+                    real_matches += 1
+                if gray_res["match"]:
+                    gray_matches += 1
+
+                episodes_out.append(
+                    {
+                        "split": split,
+                        "episode_id": int(episode.episode_id),
+                        "episode_length": int(episode.length),
+                        "goal_step_idx": goal_t,
+                        "true_reward": true_reward,
+                        "gt_action": gt_action,
+                        "pixels_painted_at_goal_t": pixels_at_goal_t,
+                        "total_pixels_painted_in_prefix": total_pixels_painted,
+                        "real": real_res,
+                        "painted_gray": gray_res,
+                        "delta_gt_pred_reward": float(real_res["gt_pred_reward"] - gray_res["gt_pred_reward"]),
+                        "delta_gt_done_prob": float(real_res["gt_done_prob"] - gray_res["gt_done_prob"]),
+                    }
+                )
+
+    total = len(episodes_out)
+    return {
+        "total": total,
+        "excess_threshold": float(excess_threshold),
+        "real_match_count": real_matches,
+        "gray_match_count": gray_matches,
+        "real_mean_gt_reward": (
+            float(np.mean([e["real"]["gt_pred_reward"] for e in episodes_out])) if total > 0 else None
+        ),
+        "gray_mean_gt_reward": (
+            float(np.mean([e["painted_gray"]["gt_pred_reward"] for e in episodes_out])) if total > 0 else None
+        ),
+        "mean_reward_drop": (
+            float(np.mean([e["delta_gt_pred_reward"] for e in episodes_out])) if total > 0 else None
+        ),
+        "real_mean_gt_done_prob": (
+            float(np.mean([e["real"]["gt_done_prob"] for e in episodes_out])) if total > 0 else None
+        ),
+        "gray_mean_gt_done_prob": (
+            float(np.mean([e["painted_gray"]["gt_done_prob"] for e in episodes_out])) if total > 0 else None
+        ),
+        "mean_done_prob_drop": (
+            float(np.mean([e["delta_gt_done_prob"] for e in episodes_out])) if total > 0 else None
+        ),
+        "real_mean_gt_rank": (
+            float(np.mean([e["real"]["gt_rank"] for e in episodes_out])) if total > 0 else None
+        ),
+        "gray_mean_gt_rank": (
+            float(np.mean([e["painted_gray"]["gt_rank"] for e in episodes_out])) if total > 0 else None
+        ),
+        "episodes": episodes_out,
+    }
+
+
 def evaluate_world_model_diagnostics(
     model: WorldModel,
     replay: ReplayBuffer,

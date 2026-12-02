@@ -10,6 +10,8 @@ from minidreamer.diagnostics import (
     compute_green_goal_excess,
     compute_stratified_done_calibration,
     compute_stratified_reward_calibration,
+    evaluate_green_goal_counterfactual,
+    evaluate_positive_episodes_calibration,
     evaluate_world_model_diagnostics,
 )
 from minidreamer.models.world_model import WorldModel
@@ -167,3 +169,18 @@ def test_evaluate_world_model_diagnostics_end_to_end():
         assert ep_info["gt_action"] == 2
         assert 1 <= ep_info["gt_rank"] <= 7
         assert len(ep_info["action_rewards"]) == 7
+
+    pos_cal = evaluate_positive_episodes_calibration(model, replay, split="train")
+    assert pos_cal["num_episodes"] == 1
+    assert pos_cal["reward"]["positive"]["count"] == 1
+    assert pos_cal["done"]["terminated"]["count"] == 1
+    assert pos_cal["near_goal_oracle"]["total"] == 1
+
+    cf = evaluate_green_goal_counterfactual(model, replay, splits=("val", "test"))
+    assert cf["total"] == 2
+    assert len(cf["episodes"]) == 2
+    for ep_cf in cf["episodes"]:
+        assert ep_cf["pixels_painted_at_goal_t"] == 36
+        assert ep_cf["total_pixels_painted_in_prefix"] >= 36
+        assert "gt_pred_reward" in ep_cf["real"]
+        assert "gt_pred_reward" in ep_cf["painted_gray"]
