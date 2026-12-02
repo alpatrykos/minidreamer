@@ -1,0 +1,21 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-offline-exp1-beta-recon-100
+  seed: 0
+
+training:
+  beta_recon: 100.0
+
+offline:
+  max_updates: 10000
+  log_every_updates: 100
+  eval_every_updates: [1000, 2000, 3000, 5000, 7500, 10000]
+  eval_splits: [val, test]
+  early_stopping:
+    enabled: true
+    min_updates: 5000
+    consecutive_increases: 2
+    reference_update: 3000
+    recon_rel_tol: 0.01
+    green_abs_tol: 0.01
