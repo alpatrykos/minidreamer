@@ -134,7 +134,7 @@ class RSSM(nn.Module):
         return state, (mean, std)
 
     @staticmethod
-    def kl_divergence(
+    def kl_divergence_per_dim(
         post_mean: torch.Tensor,
         post_std: torch.Tensor,
         prior_mean: torch.Tensor,
@@ -143,5 +143,17 @@ class RSSM(nn.Module):
         log_var_ratio = 2.0 * (torch.log(prior_std) - torch.log(post_std))
         var_ratio = (post_std / prior_std) ** 2
         mean_term = ((post_mean - prior_mean) / prior_std) ** 2
-        return 0.5 * torch.sum(var_ratio + mean_term + log_var_ratio - 1.0, dim=-1)
+        return 0.5 * (var_ratio + mean_term + log_var_ratio - 1.0)
+
+    @staticmethod
+    def kl_divergence(
+        post_mean: torch.Tensor,
+        post_std: torch.Tensor,
+        prior_mean: torch.Tensor,
+        prior_std: torch.Tensor,
+    ) -> torch.Tensor:
+        return torch.sum(
+            RSSM.kl_divergence_per_dim(post_mean, post_std, prior_mean, prior_std),
+            dim=-1,
+        )
 
