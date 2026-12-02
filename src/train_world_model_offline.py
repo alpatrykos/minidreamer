@@ -3,6 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
+import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -30,6 +33,250 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         handle.write(json.dumps(row, sort_keys=True))
         handle.write("\n")
         handle.flush()
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows: list[dict[str, Any]] = []
+    for idx, line in enumerate(lines):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            if idx == len(lines) - 1:
+                print(f"[resume] Warning: dropping truncated trailing JSONL line in '{path}'.", flush=True)
+                break
+            raise
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _filter_jsonl_rows_up_to(rows: list[dict[str, Any]], max_update: int) -> list[dict[str, Any]]:
+    deduped: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        raw_update = row.get("update")
+        if raw_update is None:
+            continue
+        update = int(raw_update)
+        if update <= max_update:
+            deduped[update] = row
+    return [deduped[update] for update in sorted(deduped)]
+
+
+def _write_jsonl_atomic(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    with tmp_path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, sort_keys=True))
+            handle.write("\n")
+        handle.flush()
+    tmp_path.replace(path)
+
+
+def _first_not_none(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _optimizer_to_device(optimizer: torch.optim.Optimizer, device: torch.device) -> None:
+    for state in optimizer.state.values():
+        for key, value in state.items():
+            if torch.is_tensor(value) and key != "step":
+                state[key] = value.to(device)
+
+
+def _capture_rng_state(rng: np.random.Generator) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "numpy_generator": rng.bit_generator.state,
+        "torch": torch.get_rng_state().detach().cpu(),
+    }
+    if torch.cuda.is_available():
+        state["torch_cuda"] = [s.detach().cpu() for s in torch.cuda.get_rng_state_all()]
+    if torch.backends.mps.is_available() and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
+        state["torch_mps"] = torch.mps.get_rng_state().detach().cpu()
+    return state
+
+
+def _restore_rng_state(rng_state: dict[str, Any] | None, rng: np.random.Generator) -> bool:
+    if not isinstance(rng_state, dict):
+        return False
+    restored = False
+    if rng_state.get("python") is not None:
+        random.setstate(rng_state["python"])
+        restored = True
+    if rng_state.get("numpy") is not None:
+        np.random.set_state(rng_state["numpy"])
+        restored = True
+    if rng_state.get("numpy_generator") is not None:
+        rng.bit_generator.state = rng_state["numpy_generator"]
+        restored = True
+    if rng_state.get("torch") is not None:
+        torch_state = rng_state["torch"]
+        if torch.is_tensor(torch_state):
+            torch_state = torch_state.detach().cpu().to(torch.uint8)
+        torch.set_rng_state(torch_state)
+        restored = True
+    cuda_states = rng_state.get("torch_cuda")
+    if cuda_states is not None and torch.cuda.is_available() and len(cuda_states) == torch.cuda.device_count():
+        torch.cuda.set_rng_state_all(
+            [s.detach().cpu().to(torch.uint8) if torch.is_tensor(s) else s for s in cuda_states]
+        )
+        restored = True
+    mps_state = rng_state.get("torch_mps")
+    if (
+        mps_state is not None
+        and torch.backends.mps.is_available()
+        and hasattr(torch, "mps")
+        and hasattr(torch.mps, "set_rng_state")
+    ):
+        if torch.is_tensor(mps_state):
+            mps_state = mps_state.detach().cpu().to(torch.uint8)
+        torch.mps.set_rng_state(mps_state)
+        restored = True
+    return restored
+
+
+def _extract_checkpoint_update(payload: dict[str, Any], checkpoint_path: Path) -> int:
+    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    raw_update = _first_not_none(
+        metadata.get("update"),
+        metadata.get("updates_done"),
+        metadata.get("updates_completed"),
+        payload.get("update"),
+        payload.get("updates_done"),
+        payload.get("updates_completed"),
+    )
+    if raw_update is not None:
+        parsed = int(raw_update)
+        if parsed < 0:
+            raise ValueError(f"Checkpoint '{checkpoint_path}' has negative update count: {parsed}.")
+        return parsed
+    match = re.search(r"checkpoint_update_(\d+)\.pt$", checkpoint_path.name)
+    if match is None:
+        match = re.search(r"update_(\d+)", checkpoint_path.name)
+    if match is not None:
+        return int(match.group(1))
+    raise ValueError(
+        f"Could not determine start update from checkpoint '{checkpoint_path}' "
+        f"(checked metadata/top-level update, updates_done, updates_completed and filename)."
+    )
+
+
+def _extract_model_and_optimizer_states(
+    payload: dict[str, Any],
+    checkpoint_path: Path,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if "model_state" in payload:
+        model_state = payload["model_state"]
+    elif "model_state_dict" in payload:
+        model_state = payload["model_state_dict"]
+    else:
+        raise KeyError(
+            f"Checkpoint '{checkpoint_path}' does not contain 'model_state' or 'model_state_dict'."
+        )
+    optimizer_state = _first_not_none(
+        payload.get("optimizer_state"),
+        payload.get("optimizer_state_dict"),
+    )
+    return model_state, optimizer_state
+
+
+def _reconstruct_eval_tracking_from_history(
+    eval_history: list[dict[str, Any]],
+) -> tuple[float, int | None, int, float | None]:
+    best_val_recon_mse = math.inf
+    best_val_update: int | None = None
+    consecutive_worse = 0
+    prev_val_recon_mse: float | None = None
+    for row in eval_history:
+        val_diag = row.get("splits", {}).get("val") if isinstance(row.get("splits"), dict) else None
+        raw_mse = val_diag.get("recon_mse") if isinstance(val_diag, dict) else None
+        if raw_mse is None:
+            continue
+        val_mse = float(raw_mse)
+        if not math.isfinite(val_mse):
+            continue
+        update = int(row["update"])
+        if val_mse < best_val_recon_mse:
+            best_val_recon_mse = val_mse
+            best_val_update = update
+        if prev_val_recon_mse is not None and val_mse > prev_val_recon_mse:
+            consecutive_worse += 1
+        else:
+            consecutive_worse = 0
+        prev_val_recon_mse = val_mse
+    return best_val_recon_mse, best_val_update, consecutive_worse, prev_val_recon_mse
+
+
+def _extract_prior_timing(
+    ckpt_meta: dict[str, Any],
+    payload: dict[str, Any],
+    eval_history: list[dict[str, Any]],
+    train_rows: list[dict[str, Any]],
+    start_update: int,
+) -> tuple[float, float]:
+    raw_train = _first_not_none(ckpt_meta.get("train_elapsed_sec"), payload.get("train_elapsed_sec"))
+    raw_wall = _first_not_none(ckpt_meta.get("wall_elapsed_sec"), payload.get("wall_elapsed_sec"))
+
+    matching_eval = next((row for row in reversed(eval_history) if int(row["update"]) == start_update), None)
+    if raw_train is None and matching_eval is not None:
+        raw_train = matching_eval.get("train_elapsed_sec")
+    if raw_wall is None and matching_eval is not None:
+        raw_wall = matching_eval.get("elapsed_sec")
+
+    matching_train = next((row for row in reversed(train_rows) if int(row["update"]) == start_update), None)
+    if raw_wall is None and matching_train is not None:
+        raw_wall = matching_train.get("elapsed_sec")
+
+    prior_train = float(raw_train) if raw_train is not None and math.isfinite(float(raw_train)) else 0.0
+    prior_wall = float(raw_wall) if raw_wall is not None and math.isfinite(float(raw_wall)) else 0.0
+    return max(0.0, prior_train), max(0.0, prior_wall)
+
+
+def _maybe_reconcile_stale_best_checkpoint(
+    best_ckpt_path: Path,
+    out_path: Path,
+    start_update: int,
+    best_val_update: int | None,
+    model: WorldModel,
+    resolved_config: dict[str, Any],
+    optimizer: torch.optim.Optimizer,
+    metadata: dict[str, Any],
+    rng_state: dict[str, Any],
+) -> None:
+    if not best_ckpt_path.exists():
+        return
+    try:
+        best_payload = torch.load(best_ckpt_path, map_location="cpu", weights_only=False)
+        best_ckpt_update = (
+            _extract_checkpoint_update(best_payload, best_ckpt_path)
+            if isinstance(best_payload, dict)
+            else None
+        )
+    except Exception:
+        best_ckpt_update = None
+    if best_ckpt_update is None or best_ckpt_update <= start_update:
+        return
+    if best_val_update == start_update:
+        save_world_model_checkpoint(
+            best_ckpt_path,
+            model,
+            resolved_config,
+            optimizer=optimizer,
+            metadata=metadata,
+            rng_state=rng_state,
+        )
+    elif best_val_update is not None:
+        milestone_path = out_path / f"checkpoint_update_{best_val_update}.pt"
+        if milestone_path.exists():
+            shutil.copy2(milestone_path, best_ckpt_path)
 
 
 def _find_existing_offline_artifacts(output_dir: Path) -> list[Path]:
@@ -262,23 +509,25 @@ def run_offline_training(
     action_dim: int | None = None,
     allow_overwrite_existing_output: bool = False,
     run_final_diagnostics: bool = True,
+    resume_checkpoint: str | Path | None = None,
 ) -> dict[str, Any]:
     replay_path = Path(replay_dir).resolve()
     out_path = Path(output_dir)
     if replay_path == out_path.resolve() or replay_path in out_path.resolve().parents:
         raise ValueError(f"Refusing to write outputs inside replay directory '{replay_path}'.")
 
-    existing = _find_existing_offline_artifacts(out_path)
-    if existing and not allow_overwrite_existing_output:
-        preview = ", ".join(str(path) for path in existing[:3])
-        raise FileExistsError(
-            f"Refusing to overwrite existing offline run directory '{out_path}'. "
-            f"Found: {preview}. Pass --allow-overwrite-existing-output to overwrite."
-        )
-    out_path.mkdir(parents=True, exist_ok=True)
-    for path in (out_path / "train_metrics.jsonl", out_path / "eval_diagnostics.jsonl"):
-        if path.exists():
-            path.unlink()
+    resume_path = Path(resume_checkpoint).resolve() if resume_checkpoint is not None else None
+    if resume_path is not None and not resume_path.exists():
+        raise FileNotFoundError(f"Resume checkpoint not found: '{resume_path}'.")
+
+    if resume_path is None:
+        existing = _find_existing_offline_artifacts(out_path)
+        if existing and not allow_overwrite_existing_output:
+            preview = ", ".join(str(path) for path in existing[:3])
+            raise FileExistsError(
+                f"Refusing to overwrite existing offline run directory '{out_path}'. "
+                f"Found: {preview}. Pass --allow-overwrite-existing-output to overwrite."
+            )
 
     seed = int(config.get("project", {}).get("seed", 0))
     seed_everything(seed)
@@ -307,21 +556,193 @@ def run_offline_training(
         ep_id for ep_id in replay.episode_ids("train") if bool(np.any(replay.episodes[ep_id].rewards > 0.0))
     ]
 
+    train_metrics_path = out_path / "train_metrics.jsonl"
+    eval_diagnostics_path = out_path / "eval_diagnostics.jsonl"
+    latest_ckpt_path = out_path / "checkpoint_latest.pt"
+    best_ckpt_path = out_path / "checkpoint_best_val.pt"
+
+    start_update = 0
+    eval_history: list[dict[str, Any]] = []
+    existing_train_rows: list[dict[str, Any]] = []
+    existing_eval_rows: list[dict[str, Any]] = []
+    best_val_recon_mse = math.inf
+    best_val_update: int | None = None
+    consecutive_worse = 0
+    prev_val_recon_mse: float | None = None
+    prior_train_elapsed_sec = 0.0
+    prior_wall_elapsed_sec = 0.0
+    resume_payload: dict[str, Any] | None = None
+    ckpt_meta: dict[str, Any] = {}
+
+    if resume_path is not None:
+        loaded_payload = torch.load(resume_path, map_location="cpu", weights_only=False)
+        if not isinstance(loaded_payload, dict):
+            raise ValueError(f"Expected dict checkpoint payload in '{resume_path}', got {type(loaded_payload)!r}.")
+        resume_payload = loaded_payload
+        ckpt_meta = resume_payload.get("metadata") if isinstance(resume_payload.get("metadata"), dict) else {}
+        start_update = _extract_checkpoint_update(resume_payload, resume_path)
+
+        existing_train_rows = _filter_jsonl_rows_up_to(_read_jsonl(train_metrics_path), start_update)
+        existing_eval_rows = _filter_jsonl_rows_up_to(_read_jsonl(eval_diagnostics_path), start_update)
+
+        history_source_eval_rows = existing_eval_rows
+        if (
+            not eval_diagnostics_path.exists()
+            and resume_path.parent != out_path.resolve()
+            and (resume_path.parent / "eval_diagnostics.jsonl").exists()
+        ):
+            history_source_eval_rows = _filter_jsonl_rows_up_to(
+                _read_jsonl(resume_path.parent / "eval_diagnostics.jsonl"),
+                start_update,
+            )
+        eval_history = list(history_source_eval_rows)
+        hist_best_mse, hist_best_upd, hist_consec_worse, hist_last_mse = _reconstruct_eval_tracking_from_history(
+            eval_history
+        )
+
+        ckpt_best_mse = _first_not_none(
+            ckpt_meta.get("best_val_recon_mse"),
+            resume_payload.get("best_val_recon_mse"),
+        )
+        if ckpt_best_mse is not None and math.isfinite(float(ckpt_best_mse)):
+            best_val_recon_mse = float(ckpt_best_mse)
+        else:
+            best_val_recon_mse = hist_best_mse
+
+        ckpt_best_upd = _first_not_none(
+            ckpt_meta.get("best_val_update"),
+            resume_payload.get("best_val_update"),
+        )
+        if ckpt_best_upd is not None:
+            best_val_update = int(ckpt_best_upd)
+        else:
+            best_val_update = hist_best_upd
+
+        ckpt_consec = _first_not_none(
+            ckpt_meta.get("consecutive_worse"),
+            resume_payload.get("consecutive_worse"),
+        )
+        if ckpt_consec is not None:
+            consecutive_worse = int(ckpt_consec)
+        else:
+            consecutive_worse = hist_consec_worse
+
+        ckpt_last_val_mse = _first_not_none(
+            ckpt_meta.get("val_recon_mse"),
+            resume_payload.get("val_recon_mse"),
+        )
+        if hist_last_mse is not None:
+            prev_val_recon_mse = hist_last_mse
+        elif ckpt_last_val_mse is not None and math.isfinite(float(ckpt_last_val_mse)):
+            prev_val_recon_mse = float(ckpt_last_val_mse)
+
+        if start_update >= resolved_max_updates:
+            print(
+                f"[resume] Checkpoint '{resume_path}' is already at update {start_update} >= "
+                f"max_updates ({resolved_max_updates}); exiting cleanly without modifying metrics or checkpoints.",
+                flush=True,
+            )
+            return {
+                "device": str(device),
+                "seed": seed,
+                "replay_dir": str(replay_path),
+                "replay_summary": replay_summary,
+                "output_dir": str(out_path),
+                "resumed_from": str(resume_path),
+                "start_update": start_update,
+                "updates_completed": start_update,
+                "max_updates": resolved_max_updates,
+                "eval_schedule": eval_schedule,
+                "stopped_early": False,
+                "early_stop_reason": None,
+                "already_completed": True,
+                "best_val_update": best_val_update,
+                "best_val_recon_mse": best_val_recon_mse if math.isfinite(best_val_recon_mse) else None,
+                "consecutive_worse": consecutive_worse,
+                "checkpoints": {
+                    "latest": str(latest_ckpt_path) if latest_ckpt_path.exists() else None,
+                    "best_val": str(best_ckpt_path) if best_ckpt_path.exists() else None,
+                },
+                "final_diagnostics": {},
+            }
+
+    out_path.mkdir(parents=True, exist_ok=True)
+    if resume_path is None:
+        for path in (train_metrics_path, eval_diagnostics_path):
+            if path.exists():
+                path.unlink()
+
     resolved_action_dim = _resolve_action_dim(config, seed=seed, action_dim=action_dim)
     model = WorldModel.from_config(config, action_dim=resolved_action_dim).to(device)
     optimizer = _build_optimizer(model, config)
     grad_clip_norm = float(config["training"].get("grad_clip_norm", 100.0))
 
     resolved_config = dict(config)
+    if resume_path is not None and resume_payload is not None:
+        model_state, optimizer_state = _extract_model_and_optimizer_states(resume_payload, resume_path)
+        model.load_state_dict(model_state)
+        if optimizer_state is not None:
+            optimizer.load_state_dict(optimizer_state)
+            _optimizer_to_device(optimizer, device)
+
+        saved_rng_state = _first_not_none(resume_payload.get("rng_state"), ckpt_meta.get("rng_state"))
+        restored_rng = _restore_rng_state(saved_rng_state, rng)
+        if not restored_rng:
+            resume_seed = seed + start_update
+            seed_everything(resume_seed)
+            rng = np.random.default_rng(resume_seed)
+
+        prior_train_elapsed_sec, prior_wall_elapsed_sec = _extract_prior_timing(
+            ckpt_meta=ckpt_meta,
+            payload=resume_payload,
+            eval_history=eval_history,
+            train_rows=existing_train_rows,
+            start_update=start_update,
+        )
+
+        if train_metrics_path.exists():
+            _write_jsonl_atomic(train_metrics_path, existing_train_rows)
+        if eval_diagnostics_path.exists():
+            _write_jsonl_atomic(eval_diagnostics_path, existing_eval_rows)
+
+        restored_metadata = {
+            "update": start_update,
+            "best_val_update": best_val_update,
+            "best_val_recon_mse": best_val_recon_mse if math.isfinite(best_val_recon_mse) else None,
+            "consecutive_worse": consecutive_worse,
+            "val_recon_mse": prev_val_recon_mse,
+            "train_elapsed_sec": prior_train_elapsed_sec,
+            "wall_elapsed_sec": prior_wall_elapsed_sec,
+            "replay_dir": str(replay_path),
+            "replay_summary": replay_summary,
+            "device": str(device),
+        }
+        _maybe_reconcile_stale_best_checkpoint(
+            best_ckpt_path=best_ckpt_path,
+            out_path=out_path,
+            start_update=start_update,
+            best_val_update=best_val_update,
+            model=model,
+            resolved_config=resolved_config,
+            optimizer=optimizer,
+            metadata=restored_metadata,
+            rng_state=_capture_rng_state(rng),
+        )
+        print(
+            f"[resume] Loaded '{resume_path}' at update {start_update} -> continuing to {resolved_max_updates} "
+            f"(optimizer_restored={optimizer_state is not None}, rng_restored={restored_rng}, "
+            f"best_val_update={best_val_update}, "
+            f"best_val_recon_mse={f'{best_val_recon_mse:.6f}' if math.isfinite(best_val_recon_mse) else 'None'}, "
+            f"consecutive_worse={consecutive_worse})",
+            flush=True,
+        )
+
     save_config(resolved_config, out_path / "resolved_config.yaml")
 
-    train_metrics_path = out_path / "train_metrics.jsonl"
-    eval_diagnostics_path = out_path / "eval_diagnostics.jsonl"
-    latest_ckpt_path = out_path / "checkpoint_latest.pt"
-    best_ckpt_path = out_path / "checkpoint_best_val.pt"
+    active_eval_schedule = {step for step in eval_schedule if step > start_update}
 
     wall_start = time.perf_counter()
-    train_time_total = 0.0
+    session_train_time_total = 0.0
     window_start = time.perf_counter()
     window_metrics: dict[str, list[float]] = {
         "loss": [],
@@ -333,14 +754,12 @@ def run_offline_training(
         "grad_norm": [],
     }
 
-    eval_history: list[dict[str, Any]] = []
-    best_val_recon_mse = math.inf
-    best_val_update: int | None = None
     stopped_early = False
     early_stop_reason: str | None = None
-    updates_completed = 0
+    updates_completed = start_update
+    last_saved_latest_update: int | None = None
 
-    for update in range(1, resolved_max_updates + 1):
+    for update in range(start_update + 1, resolved_max_updates + 1):
         model.train()
         step_start = time.perf_counter()
         batch_np = sample_offline_batch(
@@ -361,7 +780,7 @@ def run_offline_training(
         if not math.isfinite(grad_norm):
             raise RuntimeError(f"Non-finite gradient norm encountered at update {update}: {grad_norm}.")
         optimizer.step()
-        train_time_total += time.perf_counter() - step_start
+        session_train_time_total += time.perf_counter() - step_start
         updates_completed = update
 
         window_metrics["loss"].append(float(total_loss.detach().cpu()))
@@ -375,6 +794,13 @@ def run_offline_training(
         if update % resolved_log_every == 0 or update == resolved_max_updates:
             window_count = len(window_metrics["loss"])
             window_elapsed = max(1e-9, time.perf_counter() - window_start)
+            total_train_time = prior_train_elapsed_sec + session_train_time_total
+            session_updates = update - start_update
+            cumulative_ups = (
+                float(update / max(1e-9, total_train_time))
+                if (start_update == 0 or prior_train_elapsed_sec > 0.0)
+                else float(session_updates / max(1e-9, session_train_time_total))
+            )
             train_row = {
                 "update": update,
                 "loss": float(np.mean(window_metrics["loss"])),
@@ -386,8 +812,8 @@ def run_offline_training(
                 "grad_norm_mean": float(np.mean(window_metrics["grad_norm"])),
                 "grad_norm_max": float(np.max(window_metrics["grad_norm"])),
                 "updates_per_sec": float(window_count / window_elapsed),
-                "cumulative_train_updates_per_sec": float(update / max(1e-9, train_time_total)),
-                "elapsed_sec": float(time.perf_counter() - wall_start),
+                "cumulative_train_updates_per_sec": cumulative_ups,
+                "elapsed_sec": float(prior_wall_elapsed_sec + (time.perf_counter() - wall_start)),
             }
             _append_jsonl(train_metrics_path, train_row)
             print(
@@ -403,7 +829,7 @@ def run_offline_training(
                 values.clear()
             window_start = time.perf_counter()
 
-        if update in eval_schedule:
+        if update in active_eval_schedule:
             eval_start = time.perf_counter()
             diag = evaluate_world_model_diagnostics(
                 model=model,
@@ -425,11 +851,24 @@ def run_offline_training(
                 best_val_update = update
                 is_best_val = True
 
+            if val_recon_mse is not None and math.isfinite(float(val_recon_mse)):
+                if prev_val_recon_mse is not None and float(val_recon_mse) > prev_val_recon_mse:
+                    consecutive_worse += 1
+                else:
+                    consecutive_worse = 0
+                prev_val_recon_mse = float(val_recon_mse)
+
+            total_train_time = prior_train_elapsed_sec + session_train_time_total
+            total_wall_time = prior_wall_elapsed_sec + (time.perf_counter() - wall_start)
+            rng_state = _capture_rng_state(rng)
             metadata = {
                 "update": update,
                 "best_val_update": best_val_update,
                 "best_val_recon_mse": best_val_recon_mse if math.isfinite(best_val_recon_mse) else None,
+                "consecutive_worse": consecutive_worse,
                 "val_recon_mse": val_recon_mse,
+                "train_elapsed_sec": float(total_train_time),
+                "wall_elapsed_sec": float(total_wall_time),
                 "replay_dir": str(replay_path),
                 "replay_summary": replay_summary,
                 "device": str(device),
@@ -440,7 +879,9 @@ def run_offline_training(
                 resolved_config,
                 optimizer=optimizer,
                 metadata=metadata,
+                rng_state=rng_state,
             )
+            last_saved_latest_update = update
             if is_best_val:
                 save_world_model_checkpoint(
                     best_ckpt_path,
@@ -448,6 +889,7 @@ def run_offline_training(
                     resolved_config,
                     optimizer=optimizer,
                     metadata=metadata,
+                    rng_state=rng_state,
                 )
             if save_eval_checkpoints:
                 save_world_model_checkpoint(
@@ -456,12 +898,13 @@ def run_offline_training(
                     resolved_config,
                     optimizer=optimizer,
                     metadata=metadata,
+                    rng_state=rng_state,
                 )
 
             eval_row = {
                 "update": update,
-                "elapsed_sec": float(time.perf_counter() - wall_start),
-                "train_elapsed_sec": float(train_time_total),
+                "elapsed_sec": float(total_wall_time),
+                "train_elapsed_sec": float(total_train_time),
                 "eval_elapsed_sec": float(eval_elapsed),
                 "is_best_val": is_best_val,
                 **diag,
@@ -509,7 +952,9 @@ def run_offline_training(
                 print(f"[early-stop at update {update}] {reason}", flush=True)
                 break
 
-    if not latest_ckpt_path.exists() or (eval_history and eval_history[-1]["update"] != updates_completed):
+    total_train_time = prior_train_elapsed_sec + session_train_time_total
+    total_wall_sec = prior_wall_elapsed_sec + (time.perf_counter() - wall_start)
+    if last_saved_latest_update != updates_completed:
         save_world_model_checkpoint(
             latest_ckpt_path,
             model,
@@ -519,10 +964,15 @@ def run_offline_training(
                 "update": updates_completed,
                 "best_val_update": best_val_update,
                 "best_val_recon_mse": best_val_recon_mse if math.isfinite(best_val_recon_mse) else None,
+                "consecutive_worse": consecutive_worse,
+                "val_recon_mse": prev_val_recon_mse,
+                "train_elapsed_sec": float(total_train_time),
+                "wall_elapsed_sec": float(total_wall_sec),
                 "replay_dir": str(replay_path),
                 "replay_summary": replay_summary,
                 "device": str(device),
             },
+            rng_state=_capture_rng_state(rng),
         )
 
     final_diag_paths: dict[str, str] = {}
@@ -554,8 +1004,14 @@ def run_offline_training(
             write_json(best_json, best_report)
             final_diag_paths["best_val"] = str(best_json)
 
-    total_wall_sec = time.perf_counter() - wall_start
-    summary = {
+    total_wall_sec = prior_wall_elapsed_sec + (time.perf_counter() - wall_start)
+    session_updates_completed = updates_completed - start_update
+    train_updates_per_sec = (
+        float(updates_completed / max(1e-9, total_train_time))
+        if (start_update == 0 or prior_train_elapsed_sec > 0.0)
+        else float(session_updates_completed / max(1e-9, session_train_time_total))
+    )
+    summary: dict[str, Any] = {
         "device": str(device),
         "seed": seed,
         "replay_dir": str(replay_path),
@@ -568,15 +1024,19 @@ def run_offline_training(
         "early_stop_reason": early_stop_reason,
         "best_val_update": best_val_update,
         "best_val_recon_mse": best_val_recon_mse if math.isfinite(best_val_recon_mse) else None,
-        "train_elapsed_sec": float(train_time_total),
+        "consecutive_worse": consecutive_worse,
+        "train_elapsed_sec": float(total_train_time),
         "wall_elapsed_sec": float(total_wall_sec),
-        "train_updates_per_sec": float(updates_completed / max(1e-9, train_time_total)),
+        "train_updates_per_sec": train_updates_per_sec,
         "checkpoints": {
             "latest": str(latest_ckpt_path),
             "best_val": str(best_ckpt_path) if best_ckpt_path.exists() else None,
         },
         "final_diagnostics": final_diag_paths,
     }
+    if resume_path is not None:
+        summary["resumed_from"] = str(resume_path)
+        summary["start_update"] = start_update
     write_json(out_path / "run_summary.json", summary)
     return summary
 
@@ -604,6 +1064,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--log-every-updates", type=int, default=None)
     parser.add_argument("--device", type=str, default=None)
+    parser.add_argument(
+        "--resume-checkpoint",
+        type=Path,
+        default=None,
+        help="Optional checkpoint path to resume offline training from.",
+    )
     parser.add_argument("--skip-final-diagnostics", action="store_true")
     parser.add_argument("--allow-overwrite-existing-output", action="store_true")
     return parser
@@ -623,6 +1089,7 @@ def main() -> None:
         device_override=args.device,
         allow_overwrite_existing_output=args.allow_overwrite_existing_output,
         run_final_diagnostics=not args.skip_final_diagnostics,
+        resume_checkpoint=args.resume_checkpoint,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
 

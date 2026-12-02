@@ -14,16 +14,19 @@ def save_world_model_checkpoint(
     config: dict[str, Any],
     optimizer: torch.optim.Optimizer | None = None,
     metadata: dict[str, Any] | None = None,
+    rng_state: dict[str, Any] | None = None,
 ) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "model_state": model.state_dict(),
         "config": config,
         "metadata": metadata or {},
     }
     if optimizer is not None:
         payload["optimizer_state"] = optimizer.state_dict()
+    if rng_state is not None:
+        payload["rng_state"] = rng_state
     torch.save(payload, path)
 
 

@@ -19,6 +19,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from train_world_model_offline import (
+    build_arg_parser,
     check_early_stopping,
     run_offline_training,
     sample_offline_batch,
@@ -436,3 +437,354 @@ def test_check_early_stopping_rules():
     stop, reason = check_early_stopping(overfit_hist, cfg)
     assert stop is True
     assert reason is not None and "consecutive" in reason
+
+
+def _tiny_offline_config(
+    *,
+    max_updates: int = 4,
+    log_every_updates: int = 1,
+    eval_every_updates: list[int] | None = None,
+    save_eval_checkpoints: bool = True,
+) -> dict:
+    return {
+        "project": {"name": "test-offline-resume", "seed": 0},
+        "env": {"id": "MiniGrid-FourRooms-v0", "action_space": "full"},
+        "replay": {"sequence_length": 6, "batch_size": 2},
+        "model": {
+            "embedding_dim": 32,
+            "deter_dim": 32,
+            "stoch_dim": 8,
+            "hidden_dim": 32,
+            "use_decoder": True,
+            "min_std": 0.1,
+        },
+        "training": {
+            "optimizer": "adam",
+            "lr": 3e-4,
+            "grad_clip_norm": 100.0,
+            "beta_kl": 1.0,
+            "free_nats": 1.0,
+            "beta_recon": 100.0,
+            "beta_reward": 1.0,
+            "beta_done": 1.0,
+        },
+        "planner": {"discount": 0.99},
+        "offline": {
+            "max_updates": max_updates,
+            "log_every_updates": log_every_updates,
+            "eval_every_updates": eval_every_updates if eval_every_updates is not None else [2, 4],
+            "eval_splits": ["val", "test"],
+            "save_eval_checkpoints": save_eval_checkpoints,
+            "early_stopping": {"enabled": False},
+        },
+    }
+
+
+def _read_jsonl_file(path: Path) -> list[dict]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _adam_step_count(optimizer_state: dict) -> int:
+    first_state = next(iter(optimizer_state["state"].values()))
+    step = first_state["step"]
+    return int(step.item()) if torch.is_tensor(step) else int(step)
+
+
+def test_offline_resume_end_to_end_preserves_and_trims_logs(tmp_path: Path):
+    replay_dir = tmp_path / "frozen_replay"
+    output_dir = tmp_path / "offline_out"
+    _save_tiny_frozen_replay(replay_dir)
+    config = _tiny_offline_config(max_updates=4, log_every_updates=1, eval_every_updates=[2, 4])
+
+    # CLI parser accepts --resume-checkpoint cleanly
+    parser = build_arg_parser()
+    parsed = parser.parse_args(
+        [
+            "--config",
+            "configs/experiments/offline_exp2_chroma_pos_term.yaml",
+            "--replay-dir",
+            str(replay_dir),
+            "--output-dir",
+            str(output_dir),
+            "--resume-checkpoint",
+            str(output_dir / "checkpoint_update_2.pt"),
+        ]
+    )
+    assert parsed.resume_checkpoint == output_dir / "checkpoint_update_2.pt"
+
+    initial_summary = run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=output_dir,
+        device_override="cpu",
+        action_dim=7,
+    )
+    assert initial_summary["updates_completed"] == 4
+
+    ckpt_2_path = output_dir / "checkpoint_update_2.pt"
+    assert ckpt_2_path.exists()
+    ckpt_2 = torch.load(ckpt_2_path, map_location="cpu", weights_only=False)
+    assert ckpt_2["metadata"]["update"] == 2
+    assert "best_val_recon_mse" in ckpt_2["metadata"]
+    assert "best_val_update" in ckpt_2["metadata"]
+    assert "consecutive_worse" in ckpt_2["metadata"]
+    assert "optimizer_state" in ckpt_2
+    assert "rng_state" in ckpt_2
+    assert _adam_step_count(ckpt_2["optimizer_state"]) == 2
+
+    orig_train_rows = _read_jsonl_file(output_dir / "train_metrics.jsonl")
+    orig_eval_rows = _read_jsonl_file(output_dir / "eval_diagnostics.jsonl")
+    assert [row["update"] for row in orig_train_rows] == [1, 2, 3, 4]
+    assert [row["update"] for row in orig_eval_rows] == [2, 4]
+
+    # Inject stale rows > 2 (including an extra update 5 row) to verify trimming
+    with (output_dir / "train_metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"update": 5, "loss": 999.0}) + "\n")
+    with (output_dir / "eval_diagnostics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(_fake_eval_row(5, 0.00001, 0.99)) + "\n")
+
+    resumed_summary = run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=output_dir,
+        device_override="cpu",
+        action_dim=7,
+        resume_checkpoint=ckpt_2_path,
+    )
+    assert resumed_summary["updates_completed"] == 4
+    assert resumed_summary["max_updates"] == 4
+    assert resumed_summary["start_update"] == 2
+    assert resumed_summary["resumed_from"] == str(ckpt_2_path.resolve())
+
+    resumed_train_rows = _read_jsonl_file(output_dir / "train_metrics.jsonl")
+    resumed_eval_rows = _read_jsonl_file(output_dir / "eval_diagnostics.jsonl")
+
+    # Cumulative updates 1..4 with zero duplicates and stale update 5 trimmed
+    assert [row["update"] for row in resumed_train_rows] == [1, 2, 3, 4]
+    assert [row["update"] for row in resumed_eval_rows] == [2, 4]
+
+    # Rows <= 2 preserved verbatim
+    assert resumed_train_rows[:2] == orig_train_rows[:2]
+    assert resumed_eval_rows[0] == orig_eval_rows[0]
+
+    # Restored RNG + optimizer state reproduces uninterrupted continuation for updates 3..4
+    for idx in (2, 3):
+        assert resumed_train_rows[idx]["loss"] == pytest.approx(orig_train_rows[idx]["loss"], rel=1e-5, abs=1e-6)
+    assert resumed_eval_rows[1]["splits"]["val"]["recon_mse"] == pytest.approx(
+        orig_eval_rows[1]["splits"]["val"]["recon_mse"],
+        rel=1e-5,
+        abs=1e-6,
+    )
+
+    # Best-val tracking carries over across resume and matches full eval history
+    expected_best_row = min(resumed_eval_rows, key=lambda r: r["splits"]["val"]["recon_mse"])
+    assert resumed_summary["best_val_update"] == expected_best_row["update"]
+    assert resumed_summary["best_val_recon_mse"] == pytest.approx(
+        expected_best_row["splits"]["val"]["recon_mse"],
+        rel=1e-6,
+    )
+
+    # Optimizer state was restored (cumulative step == 4, not reset to 2)
+    latest_ckpt = torch.load(output_dir / "checkpoint_latest.pt", map_location="cpu", weights_only=False)
+    assert latest_ckpt["metadata"]["update"] == 4
+    assert _adam_step_count(latest_ckpt["optimizer_state"]) == 4
+    assert "rng_state" in latest_ckpt
+    assert "consecutive_worse" in latest_ckpt["metadata"]
+
+    disk_summary = json.loads((output_dir / "run_summary.json").read_text(encoding="utf-8"))
+    assert disk_summary["updates_completed"] == 4
+    assert disk_summary["max_updates"] == 4
+    assert disk_summary["start_update"] == 2
+
+
+def test_offline_resume_backward_compatible_minimal_and_exp3_schemas(tmp_path: Path):
+    replay_dir = tmp_path / "frozen_replay"
+    _save_tiny_frozen_replay(replay_dir)
+
+    # 1) Minimal prior-schema checkpoint: only model_state_dict, optimizer_state_dict, update
+    out_min = tmp_path / "resume_minimal"
+    out_min.mkdir(parents=True, exist_ok=True)
+    config = _tiny_offline_config(max_updates=4, log_every_updates=2, eval_every_updates=[2, 4])
+
+    torch.manual_seed(0)
+    model = WorldModel.from_config(config, action_dim=7)
+    opt = torch.optim.Adam(model.parameters(), lr=float(config["training"]["lr"]))
+    # Perform 2 dummy optimizer steps so Adam state has step == 2
+    for _ in range(2):
+        opt.zero_grad(set_to_none=True)
+        dummy_loss = sum(param.square().mean() for param in model.parameters())
+        dummy_loss.backward()
+        opt.step()
+
+    minimal_ckpt_path = out_min / "minimal_ckpt.pt"
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": opt.state_dict(),
+            "update": 2,
+        },
+        minimal_ckpt_path,
+    )
+
+    # Existing eval_diagnostics.jsonl with best_val at update 1, worse at update 2, and a stale update 3
+    existing_eval = [
+        _fake_eval_row(1, 0.0001, 0.50),
+        _fake_eval_row(2, 0.0200, 0.40),
+        _fake_eval_row(3, 0.000001, 0.99),  # stale > start_update, must be trimmed & ignored!
+    ]
+    (out_min / "eval_diagnostics.jsonl").write_text(
+        "\n".join(json.dumps(row, sort_keys=True) for row in existing_eval) + "\n",
+        encoding="utf-8",
+    )
+    (out_min / "train_metrics.jsonl").write_text(
+        "\n".join(
+            json.dumps({"update": u, "loss": float(u)}, sort_keys=True) for u in (2, 3)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary_min = run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=out_min,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+        resume_checkpoint=minimal_ckpt_path,
+    )
+    assert summary_min["start_update"] == 2
+    assert summary_min["updates_completed"] == 4
+    # Reconstructed best_val from eval_diagnostics.jsonl <= 2 (update 1 with 0.0001), ignoring trimmed update 3
+    assert summary_min["best_val_update"] == 1
+    assert summary_min["best_val_recon_mse"] == pytest.approx(0.0001, rel=1e-6)
+
+    eval_rows_min = _read_jsonl_file(out_min / "eval_diagnostics.jsonl")
+    train_rows_min = _read_jsonl_file(out_min / "train_metrics.jsonl")
+    assert [row["update"] for row in eval_rows_min] == [1, 2, 4]
+    assert [row["update"] for row in train_rows_min] == [2, 4]
+
+    latest_min = torch.load(out_min / "checkpoint_latest.pt", map_location="cpu", weights_only=False)
+    assert latest_min["metadata"]["update"] == 4
+    assert latest_min["metadata"]["best_val_update"] == 1
+    assert latest_min["metadata"]["best_val_recon_mse"] == pytest.approx(0.0001, rel=1e-6)
+    assert "consecutive_worse" in latest_min["metadata"]
+    assert "rng_state" in latest_min
+    assert _adam_step_count(latest_min["optimizer_state"]) == 4
+
+    # 2) Exp 3 prior-schema checkpoint (model_state, optimizer_state, config, metadata without rng_state/consecutive_worse)
+    out_exp3 = tmp_path / "resume_exp3_schema"
+    out_exp3.mkdir(parents=True, exist_ok=True)
+    exp3_ckpt_path = out_exp3 / "checkpoint_update_3000.pt"
+    torch.save(
+        {
+            "model_state": model.state_dict(),
+            "optimizer_state": opt.state_dict(),
+            "config": config,
+            "metadata": {
+                "update": 3000,
+                "best_val_update": 2000,
+                "best_val_recon_mse": 0.00025,
+                "val_recon_mse": 0.00030,
+                "replay_dir": str(replay_dir),
+                "device": "cpu",
+            },
+        },
+        exp3_ckpt_path,
+    )
+    exp3_config = _tiny_offline_config(
+        max_updates=3002,
+        log_every_updates=2,
+        eval_every_updates=[1000, 2000, 3000, 3002],
+        save_eval_checkpoints=True,
+    )
+    summary_exp3 = run_offline_training(
+        config=exp3_config,
+        replay_dir=replay_dir,
+        output_dir=out_exp3,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+        resume_checkpoint=exp3_ckpt_path,
+    )
+    assert summary_exp3["start_update"] == 3000
+    assert summary_exp3["updates_completed"] == 3002
+    assert summary_exp3["best_val_update"] == 2000
+    assert summary_exp3["best_val_recon_mse"] == pytest.approx(0.00025, rel=1e-6)
+    # Only eval milestone strictly > 3000 triggered
+    eval_rows_exp3 = _read_jsonl_file(out_exp3 / "eval_diagnostics.jsonl")
+    assert [row["update"] for row in eval_rows_exp3] == [3002]
+    assert (out_exp3 / "checkpoint_update_3002.pt").exists()
+
+    # 3) Filename fallback when update metadata is absent: checkpoint_update_2.pt
+    out_fname = tmp_path / "resume_filename_fallback"
+    out_fname.mkdir(parents=True, exist_ok=True)
+    fname_ckpt_path = out_fname / "checkpoint_update_2.pt"
+    torch.save({"model_state": model.state_dict()}, fname_ckpt_path)
+    summary_fname = run_offline_training(
+        config=_tiny_offline_config(max_updates=3, log_every_updates=1, eval_every_updates=[2, 3]),
+        replay_dir=replay_dir,
+        output_dir=out_fname,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+        resume_checkpoint=fname_ckpt_path,
+    )
+    assert summary_fname["start_update"] == 2
+    assert summary_fname["updates_completed"] == 3
+    assert [row["update"] for row in _read_jsonl_file(out_fname / "eval_diagnostics.jsonl")] == [3]
+
+
+def test_offline_resume_noop_when_already_at_or_past_max_updates(tmp_path: Path):
+    replay_dir = tmp_path / "frozen_replay"
+    output_dir = tmp_path / "offline_noop"
+    _save_tiny_frozen_replay(replay_dir)
+    config = _tiny_offline_config(max_updates=4, log_every_updates=2, eval_every_updates=[2, 4])
+
+    run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=output_dir,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+    )
+    ckpt_4_path = output_dir / "checkpoint_update_4.pt"
+    assert ckpt_4_path.exists()
+    before_hashes = _hash_directory(output_dir)
+
+    # Exact match: start_update == max_updates
+    summary_eq = run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=output_dir,
+        max_updates=4,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+        resume_checkpoint=ckpt_4_path,
+    )
+    assert summary_eq["already_completed"] is True
+    assert summary_eq["start_update"] == 4
+    assert summary_eq["updates_completed"] == 4
+    assert _hash_directory(output_dir) == before_hashes
+
+    # Past target: start_update > max_updates
+    summary_gt = run_offline_training(
+        config=config,
+        replay_dir=replay_dir,
+        output_dir=output_dir,
+        max_updates=2,
+        device_override="cpu",
+        action_dim=7,
+        run_final_diagnostics=False,
+        resume_checkpoint=ckpt_4_path,
+    )
+    assert summary_gt["already_completed"] is True
+    assert summary_gt["start_update"] == 4
+    assert summary_gt["updates_completed"] == 4
+    assert _hash_directory(output_dir) == before_hashes
