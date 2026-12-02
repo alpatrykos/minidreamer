@@ -1,0 +1,15 @@
+extends: ./offline_exp2_chroma_pos_term.yaml
+
+project:
+  name: minidreamer-fourrooms-offline-exp3-unbiased-7500
+  seed: 0
+
+training:
+  reward_pos_weight: 1.0
+
+offline:
+  max_updates: 7500
+  eval_every_updates: [1500, 3000, 5000, 7500]
+  save_eval_checkpoints: true
+  early_stopping:
+    enabled: false

@@ -146,6 +146,35 @@ def test_offline_exp2_config_matches_exp1_except_exp2_overrides():
     assert exp2["offline"]["log_train_positive_calibration"] is True
 
 
+def test_offline_exp3_config_matches_exp2_except_exp3_overrides():
+    exp2 = load_config("configs/experiments/offline_exp2_chroma_pos_term.yaml")
+    exp3 = load_config("configs/experiments/offline_exp3_unbiased_7500.yaml")
+
+    assert exp3["project"]["seed"] == exp2["project"]["seed"] == 0
+    assert exp3["env"] == exp2["env"]
+    assert exp3["replay"] == exp2["replay"]
+    assert exp3["model"] == exp2["model"]
+    assert exp3["planner"] == exp2["planner"]
+
+    for key, val in exp2["training"].items():
+        if key == "reward_pos_weight":
+            assert exp3["training"][key] == 1.0
+        else:
+            assert exp3["training"][key] == val
+
+    assert exp3["training"]["beta_recon"] == 100.0
+    assert exp3["training"]["recon_chroma_weight"] == 50.0
+    assert exp3["training"]["beta_reward"] == 50.0
+    assert exp3["training"]["done_target"] == "terminated"
+    assert exp3["training"]["done_pos_weight"] == 20.0
+    assert exp3["offline"]["positive_sequence_fraction"] == 0.25
+    assert exp3["offline"]["max_updates"] == 7500
+    assert exp3["offline"]["eval_every_updates"] == [1500, 3000, 5000, 7500]
+    assert exp3["offline"]["save_eval_checkpoints"] is True
+    assert exp3["offline"]["log_train_positive_calibration"] is True
+    assert exp3["offline"]["early_stopping"]["enabled"] is False
+
+
 def test_chroma_weighted_recon_loss_behavior():
     torch.manual_seed(0)
     model = WorldModel(action_dim=7, embedding_dim=16, deter_dim=16, stoch_dim=4, hidden_dim=16, use_decoder=True)
