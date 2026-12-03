@@ -245,11 +245,11 @@ def collect_actor_steps(
             while not (terminated or truncated):
                 use_explorer = kind == "explorer_only" or (kind == "handoff" and len(actions) < handoff_step)
                 policy = explorer_actor_critic if use_explorer else actor_critic
-                # Decoupled episodes sample the selected policy throughout, including the prefix.
-                if not decoupled and random_action_fraction > 0.0 and rng.random() < random_action_fraction:
+                if random_action_fraction > 0.0 and rng.random() < random_action_fraction:
                     action = int(rng.integers(0, env.action_space.n))
                 else:
                     action = int(policy.act(state, deterministic=False).item())
+                # Count explorer-phase environment steps, including random-action overrides.
                 counters["explorer_env_steps"] += int(use_explorer)
                 obs, reward, terminated, truncated, _ = env.step(action)
                 actions.append(action)
@@ -604,9 +604,14 @@ def train_dreamer_updates(
                     explorer_updates_this_row += 1
                     for metric, key in (("actor_loss", "actor_loss"), ("critic_loss", "critic_loss"),
                                         ("critic_value_mean", "critic_values"), ("actor_entropy", "entropy"),
-                                        ("return_scale", "return_scale")):
+                                        ("return_scale", "return_scale"),
+                                        ("intrinsic_raw_mean", "intrinsic_raw"),
+                                        ("intrinsic_bonus_mean", "intrinsic_bonus")):
                         name = "explorer_" + metric
                         explorer_metric_totals[name] = explorer_metric_totals.get(name, 0.0) + float(exp_out[key].detach().mean().cpu())
+                    name = "explorer_intrinsic_nonzero_frac"
+                    explorer_metric_totals[name] = explorer_metric_totals.get(name, 0.0) + float(
+                        (exp_out["intrinsic_bonus"] > 0).float().mean().cpu())
 
                 ac_metrics_accum["actor_loss"] += float(ac_out["actor_loss"].detach().cpu())
                 ac_metrics_accum["actor_pg_loss"] += float(ac_out["actor_pg_loss"].cpu())
@@ -757,8 +762,11 @@ def _load_explorer_ac_state(
 def _exploration_progress(explorer, row: dict[str, Any]) -> str:
     if explorer is None:
         return ""
+    bonus = row.get("explorer_intrinsic_bonus_mean", row.get("intrinsic_bonus_mean", 0.0))
+    value = (f"exp_v={float(row['explorer_critic_value_mean']):.4f} "
+             if "explorer_critic_value_mean" in row else "")
     return (f"exp_loss={float(row.get('explorer_loss', 0.0)):.4f} "
-            f"intr_bonus={float(row.get('intrinsic_bonus_mean', 0.0)):.4f} ")
+            f"intr_bonus={float(bonus):.4f} {value}")
 
 
 def run_offline_actor_critic_training(

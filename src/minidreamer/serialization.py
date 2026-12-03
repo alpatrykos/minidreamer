@@ -190,6 +190,9 @@ def load_dreamer_explorer_actor_critic_from_payload(
     """Restore an optional second policy, or initialize it for a legacy checkpoint."""
     config = payload["config"]
     cfg = config.get("exploration") or {}
+    for key in ("enabled", "decoupled_actor"):
+        if not isinstance(cfg.get(key, False), bool):
+            raise ValueError(f"{key} must be bool.")
     if not (cfg.get("enabled", False) and cfg.get("decoupled_actor", False)):
         return None
     ac = DreamerActorCritic.from_config(config, action_dim=world_model.action_dim)

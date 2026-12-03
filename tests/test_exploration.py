@@ -353,6 +353,8 @@ def test_config_parity():
 @pytest.mark.parametrize("decoupled", [False, True])
 def test_online_smoke_warmup_and_resume(config, tmp_path, monkeypatch, decoupled):
     config["exploration"]["decoupled_actor"] = decoupled
+    if decoupled:
+        config["exploration"].update(explore_episode_prob=1.0, handoff_min_steps=1, handoff_max_steps=2)
     evaluated = []
     original_eval = train_dreamer.evaluate_actor_critic
     original_save = train_dreamer.save_dreamer_checkpoint
@@ -392,6 +394,12 @@ def test_online_smoke_warmup_and_resume(config, tmp_path, monkeypatch, decoupled
         assert summary["explorer_ac_updates_done"] == 1
         assert summary["task_only_episodes"] == 1
         assert "explorer_actor_loss" in summary
+        for key in ("intrinsic_raw_mean", "intrinsic_bonus_mean", "intrinsic_nonzero_frac"):
+            assert rows[1][key] == 0.0
+            assert rows[1]["explorer_" + key] > 0.0
+            assert summary["explorer_" + key] == rows[1]["explorer_" + key]
+        saved_summary = json.loads((run / "metrics/run_summary.json").read_text())
+        assert saved_summary["explorer_intrinsic_bonus_mean"] == summary["explorer_intrinsic_bonus_mean"]
     assert all(np.isfinite(v) for row in rows for v in row.values() if isinstance(v, float))
     checkpoint = run / "checkpoints/dreamer_latest.pt"
     assert "explorer_state" in torch.load(checkpoint, weights_only=True)
@@ -401,6 +409,7 @@ def test_online_smoke_warmup_and_resume(config, tmp_path, monkeypatch, decoupled
     assert resumed["explorer_updates_done"] == 3
     if decoupled:
         assert resumed["explorer_ac_updates_done"] == 2
+        assert resumed["handoff_episodes"] == 1
         assert sum(resumed[k] for k in ("task_only_episodes", "handoff_episodes", "explorer_only_episodes")) == 2
     # Same real training loop, gate still closed after the warmup and joint updates.
     config["exploration"]["warmup_updates"] = 100
@@ -489,6 +498,17 @@ def test_dual_four_way_isolation_and_cadence(config, monkeypatch, warmup, expect
     config["exploration"]["warmup_updates"] = warmup
     wm, task, exp, dual, replay, opts = dual_setup(config)
     explore_ac = dual["explorer_actor_critic"]
+    initial_target = {k: v.clone() for k, v in explore_ac.target_critic.state_dict().items()}
+    update_target = explore_ac.update_target
+    target_updates = []
+    def checked_target():
+        before = {k: v.clone() for k, v in explore_ac.target_critic.state_dict().items()}
+        critic = {k: v.clone() for k, v in explore_ac.critic.state_dict().items()}
+        update_target()
+        for key, value in explore_ac.target_critic.state_dict().items():
+            torch.testing.assert_close(value, before[key] * explore_ac.ema_decay + critic[key] * (1 - explore_ac.ema_decay))
+        target_updates.append(True)
+    monkeypatch.setattr(explore_ac, "update_target", checked_target)
     modules = [wm, task, exp, explore_ac]
     counts = dict(encode=0, task=0, explorer=0)
     encode = wm.encode
@@ -518,7 +538,12 @@ def test_dual_four_way_isolation_and_cadence(config, monkeypatch, warmup, expect
             assert k["explorer"] is (None if _name == "task" else exp)
             assert k["intrinsic_weight"] == (0 if _name == "task" else 0.02)
             assert not a[1].features().requires_grad
-            return _call(*a, **k)
+            other = explore_ac if _name == "task" else task
+            other_buffers = {key: value.clone() for key, value in other.named_buffers()}
+            result = _call(*a, **k)
+            for key, value in other.named_buffers():
+                assert torch.equal(value, other_buffers[key])
+            return result
         monkeypatch.setattr(policy, "imagine_rollout", check_rollout)
     rows = train_dreamer.train_dreamer_updates(wm, task, replay, *opts[:3], config, 2,
         torch.device("cpu"), np.random.default_rng(42), explorer=exp,
@@ -526,6 +551,15 @@ def test_dual_four_way_isolation_and_cadence(config, monkeypatch, warmup, expect
     assert counts == dict(encode=2, task=6, explorer=expected)
     assert rows[-1]["ac_updates_done"] == 6
     assert rows[-1]["explorer_ac_updates_done"] == expected
+    assert len(target_updates) == expected
+    assert bool(explore_ac.return_ema_initialized) == bool(expected)
+    if expected:
+        assert any(not torch.equal(v, initial_target[k]) for k, v in explore_ac.target_critic.state_dict().items())
+        assert explore_ac.return_ema_low != 0 and explore_ac.return_ema_high != 1
+        assert explore_ac.return_ema_low != task.return_ema_low
+        assert explore_ac.return_ema_high != task.return_ema_high
+    else:
+        assert explore_ac.return_ema_low == 0 and explore_ac.return_ema_high == 1
     assert all(row["intrinsic_bonus_mean"] == 0 for row in rows)
     # Chunk boundary must continue the modulo counter, including an odd starting count.
     dual["explorer_ac_updates_done"] = expected
@@ -554,8 +588,9 @@ def test_decoupled_collection_continuity(config, mode, prob, warm, trained, acti
             return state + 1
     class Policy:
         def __init__(self, action): self.action, self.states = action, []
-        def eval(self): pass
+        def eval(self): self.evaluating = True
         def act(self, state, deterministic):
+            assert self.evaluating
             assert not deterministic
             self.states.append(state)
             return torch.tensor(self.action)
@@ -572,19 +607,23 @@ def test_decoupled_collection_continuity(config, mode, prob, warm, trained, acti
     cfg = dict(enabled=True, decoupled_actor=True, collection_mode=mode, explore_episode_prob=prob,
                handoff_min_steps=2, handoff_max_steps=2, warmup_updates=2)
     replay = ReplayBuffer(capacity_episodes=5, sequence_length=3, batch_size=2)
-    stats = train_dreamer.collect_actor_steps(env, replay, wm, task, 4, 1., np.random.default_rng(0),
+    stats = train_dreamer.collect_actor_steps(env, replay, wm, task, 4,
+        random_action_fraction=0.0, rng=np.random.default_rng(0),
         exploration_config=cfg, explorer_actor_critic=exp, explorer_updates_done=warm,
         explorer_ac_updates_done=trained, schedule_rng=np.random.default_rng(7))
     assert env.actions == actions and wm.initial_calls == 1
     assert sorted(task.states + exp.states) == [1, 2, 3, 4]
     assert stats[kind + "_episodes"] == stats[kind + "_successes"] == 1
     assert stats["explorer_env_steps"] == actions.count(1)
+    if warm >= 2 and trained:
+        assert exp.evaluating
 
 
 @pytest.mark.parametrize("legacy", ["none", "single", "dual"])
 def test_dual_checkpoint_roundtrip(config, tmp_path, legacy, monkeypatch):
     wm, task, exp, dual, replay, opts = dual_setup(config)
     ac = dual["explorer_actor_critic"]
+    assert any(not torch.equal(a, b) for a, b in zip(task.actor.parameters(), ac.actor.parameters()))
     out = ac.imagine_rollout(wm, wm.initial_state(2))
     for name in ("actor", "critic"):
         out[name + "_loss"].backward()
@@ -597,11 +636,22 @@ def test_dual_checkpoint_roundtrip(config, tmp_path, legacy, monkeypatch):
     if legacy == "single": saved_config["exploration"].pop("decoupled_actor")
     if legacy == "dual": extra.update(dual)
     path = tmp_path / "dual.pt"
-    save_dreamer_checkpoint(path, wm, task, saved_config, **extra)
+    schedule_rng = np.random.default_rng(13)
+    schedule_rng.random(3)
+    schedule_rng.integers(2, 5)  # Exercise the cached uint32 as well as the generator state.
+    save_dreamer_checkpoint(path, wm, task, saved_config,
+        metadata={"collection_schedule_rng": schedule_rng.bit_generator.state}, **extra)
     payload = torch.load(path, weights_only=True)
+    restored_rng = np.random.default_rng()
+    restored_rng.bit_generator.state = payload["metadata"]["collection_schedule_rng"]
+    for _ in range(10):
+        assert restored_rng.random() == schedule_rng.random()
+        assert restored_rng.integers(2, 5) == schedule_rng.integers(2, 5)
     state = {}
     result = train_dreamer.load_dreamer_training_state(path, config, 7, torch.device("cpu"), exploration_state=state)
-    assert len(result) == 7 and len(load_dreamer_checkpoint(path, 7)) == 4
+    checkpoint = load_dreamer_checkpoint(path, 7)
+    assert len(result) == 7 and len(checkpoint) == 4
+    assert_nested_equal(task.state_dict(), checkpoint[1].state_dict())
     assert state["explorer_ac_updates_done"] == (17 if legacy == "dual" else 0)
     for key in ("explorer_actor_optimizer", "explorer_critic_optimizer"):
         if legacy == "dual": assert_nested_equal(dual[key].state_dict(), state[key].state_dict())
@@ -632,7 +682,8 @@ def test_exp4b_config_and_network_blocked_dry_run(tmp_path, monkeypatch):
     assert summary["dry_run"] and path.name in summary["remote_training_script"]
 
 
-def test_disabled_collection_exact_legacy_rng(config):
+@pytest.mark.parametrize("decoupled,random_fraction", [(False, 0.4), (True, 0.05), (True, 1.0)])
+def test_disabled_collection_exact_legacy_rng(config, decoupled, random_fraction):
     wm, task, _ = models(config)
     class Env:
         action_space = Namespace(n=7)
@@ -644,16 +695,18 @@ def test_disabled_collection_exact_legacy_rng(config):
             return np.full((64, 64, 3), self.steps / 10, dtype=np.float32), 0., False, self.steps == 5, {}
     # Independent reference for the original single-policy collector's action and RNG order.
     torch.manual_seed(19)
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(0)
     env = Env()
     expected = []
+    random_actions = 0
     wm.eval()
     task.eval()
     with torch.no_grad():
         obs, _ = env.reset()
         state = wm.posterior_step(wm.initial_state(1), None, obs, sample=False)
         for t in range(5):
-            if rng.random() < 0.4:
+            if rng.random() < random_fraction:
+                random_actions += 1
                 action = int(rng.integers(0, 7))
             else:
                 action = int(task.act(state, deterministic=False).item())
@@ -664,19 +717,91 @@ def test_disabled_collection_exact_legacy_rng(config):
     expected_torch = torch.get_rng_state()
     expected_numpy = copy.deepcopy(rng.bit_generator.state)
     torch.manual_seed(19)
-    rng = np.random.default_rng(42)
+    assert random_actions > 0
+    rng = np.random.default_rng(0)
     schedule = np.random.default_rng(8)
     before_schedule = copy.deepcopy(schedule.bit_generator.state)
     replay = ReplayBuffer(capacity_episodes=5, sequence_length=3, batch_size=2)
-    stats = train_dreamer.collect_actor_steps(Env(), replay, wm, task, 5, 0.4, rng,
-        exploration_config=dict(enabled=True, decoupled_actor=False),
+    stats = train_dreamer.collect_actor_steps(Env(), replay, wm, task, 5, random_fraction, rng,
+        exploration_config=dict(enabled=True, decoupled_actor=decoupled, explore_episode_prob=0.0),
         explorer_actor_critic=task, explorer_updates_done=1000, explorer_ac_updates_done=100,
         schedule_rng=schedule)
     assert replay.episodes[0].actions.tolist() == expected
     assert torch.equal(torch.get_rng_state(), expected_torch)
     assert_nested_equal(rng.bit_generator.state, expected_numpy)
-    assert_nested_equal(schedule.bit_generator.state, before_schedule)
-    assert not any(k in stats for k in train_dreamer.COLLECTION_COUNTERS)
+    if decoupled:
+        assert stats["task_only_episodes"] == 1 and stats["explorer_env_steps"] == 0
+    else:
+        assert_nested_equal(schedule.bit_generator.state, before_schedule)
+        assert not any(k in stats for k in train_dreamer.COLLECTION_COUNTERS)
+
+
+@pytest.mark.parametrize("episode_length,random_fraction", [(6, 0.0), (1, 0.0), (6, 1.0)])
+def test_handoff_inclusive_bounds_early_end_and_random_phase_steps(episode_length, random_fraction):
+    class WM:
+        def eval(self): pass
+        def initial_state(self, n): return 0
+        def posterior_step(self, state, action, obs, sample): return state + 1
+    class Policy:
+        def __init__(self, action):
+            self.action, self.calls, self.training = action, 0, True
+        def eval(self): self.training = False
+        def act(self, state, deterministic):
+            assert not self.training and not deterministic
+            self.calls += 1
+            return torch.tensor(self.action)
+    class Env:
+        action_space = Namespace(n=7)
+        def reset(self):
+            self.t = 0
+            return np.zeros((2, 2, 3)), {}
+        def step(self, action):
+            self.t += 1
+            done = self.t == episode_length
+            return np.zeros((2, 2, 3)), float(done), done, False, {}
+    cfg = dict(enabled=True, decoupled_actor=True, warmup_updates=0,
+               explore_episode_prob=1.0, handoff_min_steps=2, handoff_max_steps=4)
+    rng, reference = np.random.default_rng(21), np.random.default_rng(21)
+    sampled = []
+    task, explorer = Policy(2), Policy(1)
+    replay = ReplayBuffer(capacity_episodes=40, sequence_length=3, batch_size=2)
+    for episode in range(30):
+        reference.random()
+        handoff = int(reference.integers(2, 5))
+        sampled.append(handoff)
+        stats = train_dreamer.collect_actor_steps(Env(), replay, WM(), task, episode_length,
+            random_fraction, np.random.default_rng(episode), exploration_config=cfg,
+            explorer_actor_critic=explorer, explorer_updates_done=1, explorer_ac_updates_done=1,
+            schedule_rng=rng)
+        assert stats["explorer_env_steps"] == min(handoff, episode_length)
+        assert stats["handoff_episodes"] == stats["handoff_successes"] == 1
+        if random_fraction == 0:
+            assert replay.episodes[episode].actions.tolist() == (
+                [1] * min(handoff, episode_length) + [2] * max(0, episode_length - handoff))
+        else:
+            assert task.calls == explorer.calls == 0
+        assert not explorer.training
+    assert set(sampled) == {2, 3, 4}
+
+
+@pytest.mark.parametrize("key", ["enabled", "decoupled_actor"])
+@pytest.mark.parametrize("value", ["false", 1, 0, None])
+def test_explorer_checkpoint_loader_rejects_non_bool(config, key, value):
+    from minidreamer.serialization import load_dreamer_explorer_actor_critic_from_payload
+    wm, _, _ = models(config)
+    config["exploration"].update(enabled=False, decoupled_actor=False)
+    config["exploration"][key] = value
+    with pytest.raises(ValueError, match=key):
+        load_dreamer_explorer_actor_critic_from_payload({"config": config}, wm)
+
+
+def test_exploration_progress_reports_explorer_health():
+    row = dict(explorer_loss=0.4, intrinsic_bonus_mean=0.0,
+               explorer_intrinsic_bonus_mean=0.0123, explorer_critic_value_mean=0.2345)
+    progress = train_dreamer._exploration_progress(object(), row)
+    assert "intr_bonus=0.0123" in progress and "exp_v=0.2345" in progress
+    assert "intr_bonus=0.0567" in train_dreamer._exploration_progress(object(), {"intrinsic_bonus_mean": 0.0567})
+    assert train_dreamer._exploration_progress(None, row) == ""
 
 
 def test_dual_moves_before_load(config, monkeypatch):
