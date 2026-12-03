@@ -389,6 +389,9 @@ class DreamerActorCritic(nn.Module):
         World model dynamics, reward head, and done head are executed strictly under torch.no_grad()
         on detached latent states so actor/critic gradients never leak into the RSSM.
         """
+        if (isinstance(intrinsic_weight, bool) or not isinstance(intrinsic_weight, (int, float))
+                or not math.isfinite(intrinsic_weight) or intrinsic_weight < 0.0):
+            raise ValueError("intrinsic_weight must be finite and nonnegative.")
         rollout_horizon = self.horizon if horizon is None else int(horizon)
         if rollout_horizon < 1:
             raise ValueError(f"horizon must be >= 1, got {rollout_horizon}.")
@@ -440,18 +443,19 @@ class DreamerActorCritic(nn.Module):
 
         with torch.no_grad():
             target_values = self.target_critic(features)  # [H+1, B]
+            alive_weights = compute_alive_weights(continues)  # [H, B]
             extrinsic_rewards = rewards
             intrinsic_raw = torch.zeros_like(rewards)
             intrinsic_bonus = torch.zeros_like(rewards)
             if explorer is not None and intrinsic_weight > 0.0:
                 intr = explorer.intrinsic_reward(
-                    features[:-1].detach(), actions.detach(), update_stats=should_update_explorer
+                    features[:-1].detach(), actions.detach(), update_stats=should_update_explorer,
+                    weights=alive_weights.detach(),
                 )
                 intrinsic_raw = intr["raw"]
                 intrinsic_bonus = float(intrinsic_weight) * intr["normalized"]
                 rewards = extrinsic_rewards + intrinsic_bonus
             lambda_returns = compute_lambda_returns(rewards, target_values, continues, lambda_=lam)  # [H, B]
-            alive_weights = compute_alive_weights(continues)  # [H, B]
             if should_update_scale:
                 return_scale = self.update_return_scale(lambda_returns)
             else:

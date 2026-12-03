@@ -75,6 +75,7 @@ def test_shapes_semantics_and_learning():
         opt.step()
     assert exp.raw_disagreement(seen, act).mean() < before * 0.01
     assert exp.raw_disagreement(seen, act).mean() < exp.raw_disagreement(unseen, act).mean()
+    assert exp.raw_disagreement(seen, act).mean() < exp.raw_disagreement(seen, act + 1).mean()
 
 
 def test_masked_loss():
@@ -102,7 +103,7 @@ def test_novelty_ema_and_frozen_stats(monkeypatch):
         assert torch.equal(before[k], v)
     raw = torch.tensor([3., 7.])
     exp.intrinsic_reward(feat, act, update_stats=True)
-    assert exp.disag_ema_mean == 3.5 and exp.disag_ema_var == 2.5
+    assert exp.disag_ema_mean == 3.5 and exp.disag_ema_var == 4.75
     raw = torch.tensor([2.])
     exp.disag_ema_initialized.fill_(False)
     result = exp.intrinsic_reward(feat, act, update_stats=True)
@@ -137,6 +138,131 @@ def test_bidirectional_stop_grad_and_returns(config):
     buffers = {k: v.clone() for k, v in exp.named_buffers()}
     ac.imagine_rollout(wm, out.states[0], explorer=exp, intrinsic_weight=0.02)
     assert all(torch.equal(buffers[k], v) for k, v in exp.named_buffers())
+    ac.train()
+    ac.imagine_rollout(wm, out.states[0], explorer=exp, intrinsic_weight=0.02,
+                       update_explorer_stats=False)
+    assert all(torch.equal(buffers[k], v) for k, v in exp.named_buffers())
+
+
+def test_weighted_ema_and_zero_weights(monkeypatch):
+    exp = LatentDisagreementEnsemble(4, 3, 6, hidden_dim=8, ema_decay=0.5)
+    raw = torch.tensor([1., 3., 1e6])
+    monkeypatch.setattr(exp, "raw_disagreement", lambda *args: raw)
+    feat, act = torch.zeros(3, 4), torch.zeros(3, dtype=torch.long)
+    before = {k: v.clone() for k, v in exp.named_buffers()}
+    result = exp.intrinsic_reward(feat, act, update_stats=True, weights=torch.zeros(3))
+    assert torch.equal(result["normalized"], torch.zeros(3))
+    assert all(torch.equal(before[k], v) for k, v in exp.named_buffers())
+    weights = torch.tensor([1., 3., -2.], dtype=torch.float64, requires_grad=True)
+    exp.intrinsic_reward(feat, act, update_stats=True, weights=weights)
+    assert exp.disag_ema_mean == 2.5 and exp.disag_ema_var == 0.75
+    before = {k: v.clone() for k, v in exp.named_buffers()}
+    raw[-1] = 1e9
+    exp.intrinsic_reward(feat, act, update_stats=True, weights=weights)
+    assert all(torch.equal(before[k], v) for k, v in exp.named_buffers())
+    expected = exp.intrinsic_reward(feat, act)["normalized"]
+    result = exp.intrinsic_reward(feat, act, update_stats=True, weights=torch.zeros(3))
+    torch.testing.assert_close(result["normalized"], expected)
+    assert all(torch.isfinite(v).all() for v in result.values())
+    assert all(torch.equal(before[k], v) for k, v in exp.named_buffers())
+    with pytest.raises(ValueError, match="same shape"):
+        exp.intrinsic_reward(feat, act, weights=torch.ones(3, 1))
+
+
+@pytest.mark.parametrize("field", ["ensemble_size", "hidden_dim", "num_layers",
+                                  "ema_decay", "std_min", "clip_max"])
+@pytest.mark.parametrize("value", [True, False])
+def test_reject_bool_parameters(config, field, value):
+    with pytest.raises(ValueError):
+        LatentDisagreementEnsemble(4, 3, 6, **{field: value})
+    config["exploration"][field] = value
+    with pytest.raises(ValueError):
+        LatentDisagreementEnsemble.from_config(config, 7)
+
+
+def test_null_exploration_and_string_config(config):
+    config["exploration"] = None
+    assert len(LatentDisagreementEnsemble.from_config(config, 7).heads) == 5
+    assert load_dreamer_explorer_from_payload({}, config, 7) is None
+    assert train_dreamer._load_exploration_training_state({}, config, 7, torch.device("cpu")) == (None, None)
+    config["exploration"] = {"ensemble_size": "3", "hidden_dim": "8", "num_layers": "1",
+                             "ema_decay": "0.9", "std_min": "1e-4", "clip_max": "2.5"}
+    exp = LatentDisagreementEnsemble.from_config(config, 7)
+    assert len(exp.heads) == 3
+    assert exp.std_min == 1e-4 and exp.ema_decay == 0.9 and exp.clip_max == 2.5
+
+
+@pytest.mark.parametrize("weight", [-0.1, float("nan"), float("inf"), True, "0.02"])
+def test_invalid_intrinsic_weight(config, weight):
+    wm, ac, exp = models(config)
+    with pytest.raises(ValueError, match="intrinsic_weight"):
+        ac.imagine_rollout(wm, wm.initial_state(2), explorer=exp, intrinsic_weight=weight)
+
+
+def test_rollout_passes_alive_weights(config, monkeypatch):
+    wm, ac, exp = models(config)
+    original = exp.intrinsic_reward
+    captured = {}
+    def reward(*args, **kwargs):
+        captured["weights"] = kwargs["weights"]
+        return original(*args, **kwargs)
+    monkeypatch.setattr(exp, "intrinsic_reward", reward)
+    result = ac.imagine_rollout(wm, wm.initial_state(2), explorer=exp, intrinsic_weight=0.02)
+    torch.testing.assert_close(captured["weights"], result["alive_weights"])
+    assert not captured["weights"].requires_grad
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_multiple_actor_updates_reuse_encoder_and_stop_grad(config, monkeypatch, enabled):
+    config["actor_critic"]["ac_updates_per_wm_update"] = 2
+    config["exploration"]["warmup_updates"] = 0
+    wm, ac, exp = models(config)
+    if not enabled:
+        config["exploration"] = None
+    replay = ReplayBuffer(capacity_episodes=5, sequence_length=3, batch_size=2)
+    replay.add_episode(obs=np.zeros((4, 64, 64, 3), dtype=np.float32),
+                       actions=np.zeros(3, dtype=np.int64), rewards=np.zeros(3),
+                       done=np.array([0., 0., 1.]), terminated=np.array([0., 0., 1.]),
+                       truncated=np.zeros(3))
+    wm_opt = torch.optim.Adam(wm.parameters())
+    exp_opt = torch.optim.Adam(exp.parameters())
+    actor_opt = torch.optim.Adam(ac.actor.parameters())
+    critic_opt = torch.optim.Adam(ac.critic.parameters())
+    counts = {"encode": 0, "actor": 0, "explorer": 0}
+    encode = wm.encode
+    def counted_encode(*args, **kwargs):
+        counts["encode"] += 1
+        return encode(*args, **kwargs)
+    monkeypatch.setattr(wm, "encode", counted_encode)
+    wm_step, exp_step, actor_step = wm_opt.step, exp_opt.step, actor_opt.step
+    def clear_wm(*args, **kwargs):
+        result = wm_step(*args, **kwargs)
+        wm_opt.zero_grad(set_to_none=True)
+        return result
+    def check_explorer(*args, **kwargs):
+        assert all(p.grad is None for p in wm.parameters())
+        assert any(p.grad is not None for p in exp.parameters())
+        counts["explorer"] += 1
+        result = exp_step(*args, **kwargs)
+        exp_opt.zero_grad(set_to_none=True)
+        return result
+    def check_actor(*args, **kwargs):
+        assert all(p.grad is None for p in wm.parameters())
+        assert all(p.grad is None for p in exp.parameters())
+        assert any(p.grad is not None for p in ac.actor.parameters())
+        counts["actor"] += 1
+        return actor_step(*args, **kwargs)
+    monkeypatch.setattr(wm_opt, "step", clear_wm)
+    monkeypatch.setattr(exp_opt, "step", check_explorer)
+    monkeypatch.setattr(actor_opt, "step", check_actor)
+    rows = train_dreamer.train_dreamer_updates(
+        wm, ac, replay, wm_opt, actor_opt, critic_opt, config, 2, torch.device("cpu"),
+        np.random.default_rng(42), explorer=exp if enabled else None,
+        explorer_optimizer=exp_opt if enabled else None,
+    )
+    assert counts == {"encode": 2, "actor": 4, "explorer": 2 if enabled else 0}
+    assert len(rows) == 2
+    assert all(np.isfinite(v) for row in rows for v in row.values())
 
 
 def test_disabled_rollout_parity(config):
@@ -196,6 +322,24 @@ def test_safe_checkpoint_resume_and_legacy(config, tmp_path):
     state = {}
     train_dreamer.load_dreamer_training_state(old, config, 7, torch.device("cpu"), exploration_state=state)
     assert state["explorer_optimizer"].state_dict()["state"] == {}
+
+
+def test_explorer_resume_moves_before_loading(config, monkeypatch):
+    original_to = LatentDisagreementEnsemble.to
+    original_load = LatentDisagreementEnsemble.load_state_dict
+    events = []
+    def move(self, device):
+        events.append(("move", device))
+        return original_to(self, device)
+    def load(self, state):
+        events.append(("load", next(self.parameters()).device))
+        return original_load(self, state)
+    state = LatentDisagreementEnsemble.from_config(config, 7).state_dict()
+    monkeypatch.setattr(LatentDisagreementEnsemble, "to", move)
+    monkeypatch.setattr(LatentDisagreementEnsemble, "load_state_dict", load)
+    train_dreamer._load_exploration_training_state(
+        {"explorer_state": state}, config, 7, torch.device("cpu"))
+    assert events == [("move", torch.device("cpu")), ("load", torch.device("cpu"))]
 
 
 def test_config_parity():

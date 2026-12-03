@@ -383,7 +383,7 @@ def train_dreamer_updates(
     if train_actor_critic and (actor_optimizer is None or critic_optimizer is None):
         raise ValueError("actor_optimizer and critic_optimizer are required when train_actor_critic=True.")
 
-    exploration_cfg = config.get("exploration", {})
+    exploration_cfg = config.get("exploration") or {}
     if train_world_model and explorer is not None and explorer_optimizer is None:
         raise ValueError("explorer_optimizer is required when training exploration.")
     training_cfg = config.get("training", {})
@@ -610,10 +610,9 @@ def load_dreamer_training_state(
 def _load_exploration_training_state(
     payload: dict[str, Any], config: dict[str, Any], action_dim: int, device: torch.device,
 ) -> tuple[LatentDisagreementEnsemble | None, torch.optim.Optimizer | None]:
-    explorer = load_dreamer_explorer_from_payload(payload, config, action_dim)
+    explorer = load_dreamer_explorer_from_payload(payload, config, action_dim, device=device)
     if explorer is None:
         return None, None
-    explorer = explorer.to(device)
     optimizer = torch.optim.Adam(explorer.parameters(), lr=float(config["exploration"].get("lr", 3e-4)))
     if payload.get("explorer_state") is not None and payload.get("explorer_optimizer_state") is not None:
         optimizer.load_state_dict(payload["explorer_optimizer_state"])

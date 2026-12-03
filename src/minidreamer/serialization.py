@@ -158,11 +158,14 @@ def load_dreamer_checkpoint(
 
 def load_dreamer_explorer_from_payload(
     payload: dict[str, Any], config: dict[str, Any], action_dim: int,
+    device: torch.device | str | None = None,
 ) -> LatentDisagreementEnsemble | None:
     """Build optional exploration state; old checkpoints start with a fresh ensemble."""
-    if not config.get("exploration", {}).get("enabled", False):
+    if not (config.get("exploration") or {}).get("enabled", False):
         return None
     explorer = LatentDisagreementEnsemble.from_config(config, action_dim)
+    if device is not None:
+        explorer = explorer.to(device)
     if payload.get("explorer_state") is not None:
         explorer.load_state_dict(payload["explorer_state"])
     return explorer
