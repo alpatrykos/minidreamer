@@ -14,3 +14,13 @@ checkpoints/
 metrics/
 /data/
 logs/
+
+.env
+.env.*
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+*credentials*.json
+remote_runpod_job.json

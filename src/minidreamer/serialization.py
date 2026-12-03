@@ -1,11 +1,54 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from minidreamer.models.world_model import WorldModel
+
+
+def sanitize_checkpoint_value(value: Any) -> Any:
+    """Recursively convert values into weights_only-safe Python primitives and tensors."""
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if torch.is_tensor(value):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, dict):
+        sanitized_dict: dict[Any, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, (str, int, float, bool)) and key is not None:
+                key = str(key)
+            sanitized_dict[key] = sanitize_checkpoint_value(item)
+        return sanitized_dict
+    if isinstance(value, tuple):
+        return tuple(sanitize_checkpoint_value(item) for item in value)
+    if isinstance(value, list):
+        return [sanitize_checkpoint_value(item) for item in value]
+    raise TypeError(
+        f"Unsupported type {type(value)!r} in checkpoint payload; "
+        "only Python primitives, containers, NumPy arrays/scalars, Paths, and torch.Tensors are allowed."
+    )
+
+
+def load_checkpoint_payload(
+    path: str | Path,
+    map_location: str | torch.device | None = None,
+) -> dict[str, Any]:
+    """Load a checkpoint payload strictly with weights_only=True (no unsafe pickle fallback)."""
+    payload = torch.load(path, map_location=map_location, weights_only=True)
+    if not isinstance(payload, dict):
+        raise ValueError(f"Expected dict checkpoint payload in '{path}', got {type(payload)!r}.")
+    return payload
 
 
 def save_world_model_checkpoint(
@@ -20,14 +63,31 @@ def save_world_model_checkpoint(
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "model_state": model.state_dict(),
-        "config": config,
-        "metadata": metadata or {},
+        "config": sanitize_checkpoint_value(config),
+        "metadata": sanitize_checkpoint_value(metadata or {}),
     }
     if optimizer is not None:
         payload["optimizer_state"] = optimizer.state_dict()
     if rng_state is not None:
-        payload["rng_state"] = rng_state
-    torch.save(payload, path)
+        payload["rng_state"] = sanitize_checkpoint_value(rng_state)
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            torch.save(payload, handle)
+            handle.flush()
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_world_model_checkpoint(
@@ -35,7 +95,7 @@ def load_world_model_checkpoint(
     action_dim: int,
     map_location: str | torch.device | None = None,
 ) -> tuple[WorldModel, dict[str, Any], dict[str, Any]]:
-    payload = torch.load(path, map_location=map_location, weights_only=False)
+    payload = load_checkpoint_payload(path, map_location=map_location)
     config = payload["config"]
     model = WorldModel.from_config(config, action_dim=action_dim)
     model.load_state_dict(payload["model_state"])

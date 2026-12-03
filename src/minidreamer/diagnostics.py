@@ -970,7 +970,7 @@ def evaluate_world_model_diagnostics(
 
 
 def infer_action_dim_from_checkpoint(checkpoint_path: str | Path) -> int:
-    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     model_state = payload["model_state"]
     stoch_dim = int(payload["config"]["model"]["stoch_dim"])
     input_weight = model_state["rssm.input_net.0.weight"]

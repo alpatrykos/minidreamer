@@ -22,7 +22,7 @@ The repository contains:
 - PPO baseline entrypoint with a MiniGrid-compatible CNN feature extractor
 - Evaluation code, configs, scripts, tests, and project documentation
 
-A complete baseline training run has been executed. A summary is recorded in [results.md](/Users/patryktargosinski/minidreamer/results.md), while the frozen baseline artifacts remain gitignored under `artifacts/world_model/`.
+A complete baseline training run has been executed. A summary is recorded in [results.md](results.md), while the frozen baseline artifacts remain gitignored under `artifacts/world_model/`.
 
 ## Layout
 
@@ -39,7 +39,7 @@ Core code lives under `src/minidreamer/`, with CLI entrypoints at `src/train_wor
 
 ## Setup
 
-Use Python 3.11 or 3.12. The project metadata is defined in [pyproject.toml](/Users/patryktargosinski/minidreamer/pyproject.toml).
+Use Python 3.11 or 3.12. The project metadata is defined in [pyproject.toml](pyproject.toml).
 
 ```bash
 python3.11 -m venv .venv
@@ -74,7 +74,7 @@ RUNPOD_API_KEY=... ./scripts/train_world_model_runpod.sh
 ```
 
 The remote wrapper creates a RunPod Pod from
-[configs/remote/runpod_world_model.yaml](/Users/patryktargosinski/minidreamer/configs/remote/runpod_world_model.yaml),
+[configs/remote/runpod_world_model.yaml](configs/remote/runpod_world_model.yaml),
 uploads a git-visible source snapshot, runs the existing world-model trainer
 with `--device cuda`, downloads the remote run directory into
 `artifacts/world_model_runpod/`, and terminates the Pod unless `--keep-pod` is
@@ -141,7 +141,7 @@ PPO baseline:
 
 ## Notes
 
-- The latest completed run summary is in [results.md](/Users/patryktargosinski/minidreamer/results.md).
+- The latest completed run summary is in [results.md](results.md).
 - The baseline run in `artifacts/world_model/` is intentionally frozen as the reference artifact.
 - New world-model experiments should write to separate directories under `artifacts/`.
 - The trainer refuses to overwrite an existing run directory unless you resume with `--resume-checkpoint` or explicitly pass `--allow-overwrite-existing-output`.

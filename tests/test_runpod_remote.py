@@ -156,31 +156,69 @@ def test_remote_training_script_forces_cuda_device():
 
 def test_ssh_scp_and_rsync_commands_include_key_port_and_strict_options(tmp_path: Path):
     key = tmp_path / "id_ed25519"
+    known_hosts = tmp_path / "known_hosts"
     target = runpod.SshTarget(host="203.0.113.7", port=19122, user="root")
 
-    ssh = runpod.ssh_command(target, key, strict_host_key_checking=False, remote_command="true")
+    ssh = runpod.ssh_command(
+        target,
+        key,
+        strict_host_key_checking=False,
+        known_hosts_path=known_hosts,
+        remote_command="true",
+    )
+    ssh_strict = runpod.ssh_command(
+        target,
+        key,
+        strict_host_key_checking=True,
+        known_hosts_path=known_hosts,
+        remote_command="true",
+    )
     scp = runpod.scp_upload_command(
         tmp_path / "source.tar.gz",
         target,
         key,
         strict_host_key_checking=False,
+        known_hosts_path=known_hosts,
         remote_path="/workspace/source.tar.gz",
     )
     rsync = runpod.rsync_download_command(
         target,
         key,
         strict_host_key_checking=False,
+        known_hosts_path=known_hosts,
         remote_dir="/workspace/out",
         local_dir=tmp_path / "out",
     )
 
     assert ssh[:4] == ["ssh", "-p", "19122", "-i"]
     assert f"root@{target.host}" in ssh
-    assert "StrictHostKeyChecking=no" in ssh
+    assert "StrictHostKeyChecking=accept-new" in ssh
+    assert "StrictHostKeyChecking=no" not in ssh
+    assert "UserKnownHostsFile=/dev/null" not in ssh
+    assert f"UserKnownHostsFile={known_hosts}" in ssh
+    assert "IdentitiesOnly=yes" in ssh
+    assert "ForwardAgent=no" in ssh
+    assert "ClearAllForwardings=yes" in ssh
+    assert ssh[-3:] == ["--", f"root@{target.host}", "true"]
+
+    assert "StrictHostKeyChecking=yes" in ssh_strict
+
     assert scp[:4] == ["scp", "-P", "19122", "-i"]
-    assert scp[-1] == "root@203.0.113.7:/workspace/source.tar.gz"
-    assert rsync[:3] == ["rsync", "-az", "-e"]
-    assert rsync[-2] == "root@203.0.113.7:/workspace/out/"
+    assert scp[-3:] == ["--", str(tmp_path / "source.tar.gz"), "root@203.0.113.7:/workspace/source.tar.gz"]
+
+    assert rsync[:10] == [
+        "rsync",
+        "-rz",
+        "--protect-args",
+        "--no-links",
+        "--no-perms",
+        "--no-owner",
+        "--no-group",
+        "--no-devices",
+        "--no-specials",
+        "-e",
+    ]
+    assert rsync[-3:] == ["--", "root@203.0.113.7:/workspace/out/", f"{tmp_path / 'out'}/"]
 
 
 def test_runpod_client_sends_bearer_auth_and_json(monkeypatch):

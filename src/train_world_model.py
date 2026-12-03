@@ -66,7 +66,7 @@ def load_training_state(
     action_dim: int,
     device: torch.device,
 ) -> tuple[dict[str, Any], WorldModel, torch.optim.Optimizer, dict[str, Any]]:
-    payload = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    payload = torch.load(checkpoint_path, map_location=device, weights_only=True)
     resolved_config = merge_dicts(payload["config"], config)
     model = WorldModel.from_config(resolved_config, action_dim=action_dim).to(device)
     model.load_state_dict(payload["model_state"])

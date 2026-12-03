@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,11 @@ from minidreamer.diagnostics import (
 )
 from minidreamer.envs.make_env import make_env_from_config
 from minidreamer.models.world_model import WorldModel
-from minidreamer.serialization import save_world_model_checkpoint
+from minidreamer.serialization import (
+    load_checkpoint_payload,
+    sanitize_checkpoint_value,
+    save_world_model_checkpoint,
+)
 from minidreamer.utils.common import get_device, seed_everything, write_json
 
 
@@ -67,13 +73,26 @@ def _filter_jsonl_rows_up_to(rows: list[dict[str, Any]], max_update: int) -> lis
 
 def _write_jsonl_atomic(path: Path, rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    with tmp_path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, sort_keys=True))
-            handle.write("\n")
-        handle.flush()
-    tmp_path.replace(path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            for row in rows:
+                handle.write(json.dumps(row, sort_keys=True))
+                handle.write("\n")
+            handle.flush()
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _first_not_none(*values: Any) -> Any:
@@ -90,11 +109,48 @@ def _optimizer_to_device(optimizer: torch.optim.Optimizer, device: torch.device)
                 state[key] = value.to(device)
 
 
+def _serialize_numpy_legacy_rng_state(np_state: tuple[Any, ...]) -> dict[str, Any]:
+    bit_gen, keys, pos, has_gauss, cached_gaussian = np_state
+    return {
+        "bit_generator": str(bit_gen),
+        "keys": [int(x) for x in np.asarray(keys, dtype=np.uint32).tolist()],
+        "pos": int(pos),
+        "has_gauss": int(has_gauss),
+        "cached_gaussian": float(cached_gaussian),
+    }
+
+
+def _deserialize_numpy_legacy_rng_state(serialized: Any) -> tuple[str, np.ndarray, int, int, float]:
+    if isinstance(serialized, dict):
+        return (
+            str(serialized["bit_generator"]),
+            np.asarray(serialized["keys"], dtype=np.uint32),
+            int(serialized["pos"]),
+            int(serialized["has_gauss"]),
+            float(serialized["cached_gaussian"]),
+        )
+    if isinstance(serialized, (tuple, list)) and len(serialized) == 5:
+        bit_gen, keys, pos, has_gauss, cached_gaussian = serialized
+        return (
+            str(bit_gen),
+            np.asarray(keys, dtype=np.uint32),
+            int(pos),
+            int(has_gauss),
+            float(cached_gaussian),
+        )
+    raise ValueError(f"Unsupported serialized numpy RNG state format: {type(serialized)!r}")
+
+
 def _capture_rng_state(rng: np.random.Generator) -> dict[str, Any]:
+    py_version, py_internal, py_gauss = random.getstate()
     state: dict[str, Any] = {
-        "python": random.getstate(),
-        "numpy": np.random.get_state(),
-        "numpy_generator": rng.bit_generator.state,
+        "python": (
+            int(py_version),
+            tuple(int(x) for x in py_internal),
+            None if py_gauss is None else float(py_gauss),
+        ),
+        "numpy": _serialize_numpy_legacy_rng_state(np.random.get_state()),
+        "numpy_generator": sanitize_checkpoint_value(rng.bit_generator.state),
         "torch": torch.get_rng_state().detach().cpu(),
     }
     if torch.cuda.is_available():
@@ -109,10 +165,17 @@ def _restore_rng_state(rng_state: dict[str, Any] | None, rng: np.random.Generato
         return False
     restored = False
     if rng_state.get("python") is not None:
-        random.setstate(rng_state["python"])
+        py_version, py_internal, py_gauss = rng_state["python"]
+        random.setstate(
+            (
+                int(py_version),
+                tuple(int(x) for x in py_internal),
+                None if py_gauss is None else float(py_gauss),
+            )
+        )
         restored = True
     if rng_state.get("numpy") is not None:
-        np.random.set_state(rng_state["numpy"])
+        np.random.set_state(_deserialize_numpy_legacy_rng_state(rng_state["numpy"]))
         restored = True
     if rng_state.get("numpy_generator") is not None:
         rng.bit_generator.state = rng_state["numpy_generator"]
@@ -254,12 +317,8 @@ def _maybe_reconcile_stale_best_checkpoint(
     if not best_ckpt_path.exists():
         return
     try:
-        best_payload = torch.load(best_ckpt_path, map_location="cpu", weights_only=False)
-        best_ckpt_update = (
-            _extract_checkpoint_update(best_payload, best_ckpt_path)
-            if isinstance(best_payload, dict)
-            else None
-        )
+        best_payload = load_checkpoint_payload(best_ckpt_path, map_location="cpu")
+        best_ckpt_update = _extract_checkpoint_update(best_payload, best_ckpt_path)
     except Exception:
         best_ckpt_update = None
     if best_ckpt_update is None or best_ckpt_update <= start_update:
@@ -575,9 +634,7 @@ def run_offline_training(
     ckpt_meta: dict[str, Any] = {}
 
     if resume_path is not None:
-        loaded_payload = torch.load(resume_path, map_location="cpu", weights_only=False)
-        if not isinstance(loaded_payload, dict):
-            raise ValueError(f"Expected dict checkpoint payload in '{resume_path}', got {type(loaded_payload)!r}.")
+        loaded_payload = load_checkpoint_payload(resume_path, map_location="cpu")
         resume_payload = loaded_payload
         ckpt_meta = resume_payload.get("metadata") if isinstance(resume_payload.get("metadata"), dict) else {}
         start_update = _extract_checkpoint_update(resume_payload, resume_path)

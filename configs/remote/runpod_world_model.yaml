@@ -20,6 +20,8 @@ ssh:
   user: root
   private_key_path: ~/.ssh/id_ed25519
   public_key_path: ~/.ssh/id_ed25519.pub
+  # false uses per-run TOFU (StrictHostKeyChecking=accept-new with an isolated known_hosts file);
+  # true enforces StrictHostKeyChecking=yes against known_hosts.
   strict_host_key_checking: false
   max_wait_seconds: 900
   poll_interval_seconds: 10

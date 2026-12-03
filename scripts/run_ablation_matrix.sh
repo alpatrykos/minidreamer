@@ -12,7 +12,8 @@ cases=(
   "restricted_actions:configs/ablations/fourrooms_restricted_actions.yaml"
 )
 
-export PYTHONPATH="${PYTHONPATH:-}:$(pwd)/src"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${repo_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 for case_spec in "${cases[@]}"; do
   case_name="${case_spec%%:*}"

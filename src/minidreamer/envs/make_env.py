@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -70,6 +71,23 @@ class ActionSubsetWrapper(gym.ActionWrapper):
         return int(self.allowed_actions[int(action)])
 
 
+_ENV_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+
+
+def validate_env_id(env_id: str) -> str:
+    if not isinstance(env_id, str) or not env_id:
+        raise ValueError(f"Invalid env_id: {env_id!r}; expected a non-empty string.")
+    if ":" in env_id:
+        raise ValueError(
+            f"Invalid env_id {env_id!r}; module import syntax (':') is not allowed."
+        )
+    if ".." in env_id or not _ENV_ID_PATTERN.fullmatch(env_id):
+        raise ValueError(
+            f"Invalid env_id {env_id!r}; must match {_ENV_ID_PATTERN.pattern!r}."
+        )
+    return env_id
+
+
 def make_env(
     env_id: str = "MiniGrid-FourRooms-v0",
     seed: int | None = None,
@@ -80,7 +98,8 @@ def make_env(
     action_names: Iterable[str] | None = None,
     render_mode: str | None = None,
 ) -> gym.Env:
-    env = gym.make(env_id, render_mode=render_mode)
+    validated_env_id = validate_env_id(env_id)
+    env = gym.make(validated_env_id, render_mode=render_mode)
     env = gym.wrappers.RecordEpisodeStatistics(env)
     if rgb_partial_obs:
         env = RGBImgPartialObsWrapper(env)

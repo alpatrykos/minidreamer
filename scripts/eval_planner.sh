@@ -29,7 +29,8 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-export PYTHONPATH="${PYTHONPATH:-}:$(pwd)/src"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${repo_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 python3.11 src/evaluate.py \
   planner \
   --config configs/fourrooms_world_model.yaml \

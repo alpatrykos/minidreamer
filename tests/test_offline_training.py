@@ -527,7 +527,7 @@ def test_offline_resume_end_to_end_preserves_and_trims_logs(tmp_path: Path):
 
     ckpt_2_path = output_dir / "checkpoint_update_2.pt"
     assert ckpt_2_path.exists()
-    ckpt_2 = torch.load(ckpt_2_path, map_location="cpu", weights_only=False)
+    ckpt_2 = torch.load(ckpt_2_path, map_location="cpu", weights_only=True)
     assert ckpt_2["metadata"]["update"] == 2
     assert "best_val_recon_mse" in ckpt_2["metadata"]
     assert "best_val_update" in ckpt_2["metadata"]
@@ -589,7 +589,7 @@ def test_offline_resume_end_to_end_preserves_and_trims_logs(tmp_path: Path):
     )
 
     # Optimizer state was restored (cumulative step == 4, not reset to 2)
-    latest_ckpt = torch.load(output_dir / "checkpoint_latest.pt", map_location="cpu", weights_only=False)
+    latest_ckpt = torch.load(output_dir / "checkpoint_latest.pt", map_location="cpu", weights_only=True)
     assert latest_ckpt["metadata"]["update"] == 4
     assert _adam_step_count(latest_ckpt["optimizer_state"]) == 4
     assert "rng_state" in latest_ckpt
@@ -668,7 +668,7 @@ def test_offline_resume_backward_compatible_minimal_and_exp3_schemas(tmp_path: P
     assert [row["update"] for row in eval_rows_min] == [1, 2, 4]
     assert [row["update"] for row in train_rows_min] == [2, 4]
 
-    latest_min = torch.load(out_min / "checkpoint_latest.pt", map_location="cpu", weights_only=False)
+    latest_min = torch.load(out_min / "checkpoint_latest.pt", map_location="cpu", weights_only=True)
     assert latest_min["metadata"]["update"] == 4
     assert latest_min["metadata"]["best_val_update"] == 1
     assert latest_min["metadata"]["best_val_recon_mse"] == pytest.approx(0.0001, rel=1e-6)

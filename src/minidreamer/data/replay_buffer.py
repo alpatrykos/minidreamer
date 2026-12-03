@@ -271,20 +271,41 @@ class ReplayBuffer:
             test_fraction=metadata["test_fraction"],
             split_seed=metadata["split_seed"],
         )
-        buffer.next_episode_id = metadata["next_episode_id"]
-        buffer.episode_order = deque(metadata["episode_order"])
+        raw_next_id = metadata["next_episode_id"]
+        if isinstance(raw_next_id, bool) or not isinstance(raw_next_id, int) or raw_next_id < 0:
+            raise ValueError(f"Invalid next_episode_id in replay metadata: {raw_next_id!r}")
+        raw_order = metadata["episode_order"]
+        if not isinstance(raw_order, list):
+            raise ValueError(f"Invalid episode_order in replay metadata: expected list, got {type(raw_order).__name__}")
+        validated_order: list[int] = []
+        for raw_id in raw_order:
+            if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id < 0:
+                raise ValueError(
+                    f"Invalid episode_id in replay metadata episode_order: {raw_id!r} (expected non-negative int)."
+                )
+            validated_order.append(raw_id)
+
+        buffer.next_episode_id = raw_next_id
+        buffer.episode_order = deque(validated_order)
         episode_dir = directory / "episodes"
+        resolved_episode_dir = episode_dir.resolve()
         for episode_id in buffer.episode_order:
-            payload = np.load(episode_dir / f"{episode_id}.npz", allow_pickle=False)
-            buffer.episodes[int(episode_id)] = Episode(
-                episode_id=int(episode_id),
-                obs=payload["obs"].astype(np.float32),
-                actions=payload["actions"].astype(np.int64),
-                rewards=payload["rewards"].astype(np.float32),
-                terminated=payload["terminated"].astype(np.float32),
-                truncated=payload["truncated"].astype(np.float32),
-                done=payload["done"].astype(np.float32),
-                split=str(payload["split"].item()),
-            )
+            episode_path = episode_dir / f"{episode_id}.npz"
+            resolved_episode_path = episode_path.resolve()
+            if not resolved_episode_path.is_relative_to(resolved_episode_dir):
+                raise ValueError(
+                    f"Replay episode path '{episode_path}' resolves outside '{resolved_episode_dir}'."
+                )
+            with np.load(resolved_episode_path, allow_pickle=False) as payload:
+                buffer.episodes[episode_id] = Episode(
+                    episode_id=episode_id,
+                    obs=payload["obs"].astype(np.float32),
+                    actions=payload["actions"].astype(np.int64),
+                    rewards=payload["rewards"].astype(np.float32),
+                    terminated=payload["terminated"].astype(np.float32),
+                    truncated=payload["truncated"].astype(np.float32),
+                    done=payload["done"].astype(np.float32),
+                    split=str(payload["split"].item()),
+                )
         return buffer
 
