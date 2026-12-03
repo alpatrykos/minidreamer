@@ -1,0 +1,23 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-runpod-smoke-test
+  seed: 0
+
+collection:
+  bootstrap_env_steps: 1000
+  bootstrap_success_threshold: 1
+  bootstrap_env_step_cap: 1500
+  collect_steps_per_iteration: 200
+  gradient_updates_per_iteration: 100
+
+training:
+  train_steps: 250
+
+evaluation:
+  episodes: 4
+  seeds: [0]
+  eval_every_env_steps: 1200
+
+comparison:
+  env_steps: [1200]

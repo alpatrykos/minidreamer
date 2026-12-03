@@ -181,13 +181,23 @@ def test_ssh_scp_and_rsync_commands_include_key_port_and_strict_options(tmp_path
         known_hosts_path=known_hosts,
         remote_path="/workspace/source.tar.gz",
     )
-    rsync = runpod.rsync_download_command(
+    rsync_with_protect = runpod.rsync_download_command(
         target,
         key,
         strict_host_key_checking=False,
         known_hosts_path=known_hosts,
         remote_dir="/workspace/out",
         local_dir=tmp_path / "out",
+        protect_args=True,
+    )
+    rsync_without_protect = runpod.rsync_download_command(
+        target,
+        key,
+        strict_host_key_checking=False,
+        known_hosts_path=known_hosts,
+        remote_dir="/workspace/out",
+        local_dir=tmp_path / "out",
+        protect_args=False,
     )
 
     assert ssh[:4] == ["ssh", "-p", "19122", "-i"]
@@ -206,7 +216,7 @@ def test_ssh_scp_and_rsync_commands_include_key_port_and_strict_options(tmp_path
     assert scp[:4] == ["scp", "-P", "19122", "-i"]
     assert scp[-3:] == ["--", str(tmp_path / "source.tar.gz"), "root@203.0.113.7:/workspace/source.tar.gz"]
 
-    assert rsync[:10] == [
+    assert rsync_with_protect[:10] == [
         "rsync",
         "-rz",
         "--protect-args",
@@ -218,7 +228,21 @@ def test_ssh_scp_and_rsync_commands_include_key_port_and_strict_options(tmp_path
         "--no-specials",
         "-e",
     ]
-    assert rsync[-3:] == ["--", "root@203.0.113.7:/workspace/out/", f"{tmp_path / 'out'}/"]
+    assert rsync_with_protect[-3:] == ["--", "root@203.0.113.7:/workspace/out/", f"{tmp_path / 'out'}/"]
+
+    assert rsync_without_protect[:9] == [
+        "rsync",
+        "-rz",
+        "--no-links",
+        "--no-perms",
+        "--no-owner",
+        "--no-group",
+        "--no-devices",
+        "--no-specials",
+        "-e",
+    ]
+    assert "--protect-args" not in rsync_without_protect
+    assert rsync_without_protect[-3:] == ["--", "root@203.0.113.7:/workspace/out/", f"{tmp_path / 'out'}/"]
 
 
 def test_runpod_client_sends_bearer_auth_and_json(monkeypatch):
@@ -310,3 +334,18 @@ remote: {}
     assert summary["dry_run"] is True
     assert "remote_training_script" in captured.out
     assert "--device cuda" in captured.out
+
+
+def test_runpod_smoke_test_config_is_bounded():
+    config = runpod.load_config("configs/experiments/runpod_smoke_test.yaml")
+    assert config["project"]["name"] == "minidreamer-runpod-smoke-test"
+    assert config["collection"]["bootstrap_env_steps"] == 1000
+    assert config["collection"]["bootstrap_success_threshold"] == 1
+    assert config["collection"]["bootstrap_env_step_cap"] == 1500
+    assert config["collection"]["collect_steps_per_iteration"] == 200
+    assert config["collection"]["gradient_updates_per_iteration"] == 100
+    assert config["training"]["train_steps"] == 250
+    assert config["evaluation"]["episodes"] == 4
+    assert config["evaluation"]["seeds"] == [0]
+    assert config["evaluation"]["eval_every_env_steps"] == 1200
+    assert config["comparison"]["env_steps"] == [1200]

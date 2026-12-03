@@ -5,9 +5,11 @@ import json
 import os
 import pickle
 import re
+import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from argparse import Namespace
@@ -376,12 +378,12 @@ def test_m3_git_output_uses_minus_c_and_snapshot_uses_cached_only(monkeypatch, t
 
     def fake_run_command(cmd, *, check=True, timeout=None):
         commands.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, stdout="src/a.py\n.env\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="src/a.py\x00.env\x00", stderr="")
 
     monkeypatch.setattr(runpod, "run_command", fake_run_command)
     files = runpod.list_snapshot_files(tmp_path)
 
-    assert commands == [["git", "-C", str(tmp_path), "ls-files", "--cached"]]
+    assert commands == [["git", "-C", str(tmp_path), "ls-files", "--cached", "-z"]]
     assert files == ["src/a.py"]
 
 
@@ -703,8 +705,10 @@ def test_l4_bootstrap_sshd_hardening_and_source_dir_validation():
         "PermitRootLogin prohibit-password",
         "AllowTcpForwarding no",
         "X11Forwarding no",
+        "/etc/ssh/sshd_config.d/00-minidreamer-hardening.conf",
     ):
         assert directive in runpod.DEFAULT_BOOTSTRAP_COMMAND
+    assert "99-minidreamer-hardening.conf" not in runpod.DEFAULT_BOOTSTRAP_COMMAND
 
     for bad_source in ("/", "/workspace", "/etc/evil", "/workspace/../../etc"):
         cfg = {
@@ -743,3 +747,330 @@ def test_l5_atomic_writers_replace_symlinks_without_modifying_target(tmp_path: P
     train_world_model_offline._write_jsonl_atomic(offline_jsonl_link, [{"update": 1}])
     assert not offline_jsonl_link.is_symlink()
     assert victim.read_text(encoding="utf-8") == "DO_NOT_TOUCH"
+
+
+# ---------------------------------------------------------------------------
+# Audit cb86ac9 follow-up: H-1 (openrsync) & M-1..M-5 (runpod.py hardening)
+# ---------------------------------------------------------------------------
+
+
+def test_audit_h1_rsync_protect_args_detection_openrsync_vs_gnu(monkeypatch, tmp_path: Path):
+    target = runpod.SshTarget(host="203.0.113.7", port=22, user="root")
+    key = tmp_path / "id_ed25519"
+
+    def fake_openrsync(cmd, *, capture_output, text, timeout):
+        if "--help" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="usage: rsync [-rz]\n", stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="openrsync: protocol version 29\nrsync version 2.6.9 compatible\n",
+            stderr="",
+        )
+
+    runpod.rsync_supports_protect_args.cache_clear()
+    monkeypatch.setattr(runpod.subprocess, "run", fake_openrsync)
+    assert runpod.rsync_supports_protect_args() is False
+    cmd_open = runpod.rsync_download_command(
+        target,
+        key,
+        strict_host_key_checking=False,
+        remote_dir="/workspace/out",
+        local_dir=tmp_path / "out",
+    )
+    assert "--protect-args" not in cmd_open
+    for required_flag in ("-rz", "--no-links", "--no-perms", "--no-owner", "--no-group", "--no-devices", "--no-specials"):
+        assert required_flag in cmd_open
+
+    def fake_gnu_rsync_help(cmd, *, capture_output, text, timeout):
+        return subprocess.CompletedProcess(cmd, 0, stdout="  -s, --protect-args   no space-splitting\n", stderr="")
+
+    runpod.rsync_supports_protect_args.cache_clear()
+    monkeypatch.setattr(runpod.subprocess, "run", fake_gnu_rsync_help)
+    assert runpod.rsync_supports_protect_args() is True
+    cmd_gnu = runpod.rsync_download_command(
+        target,
+        key,
+        strict_host_key_checking=False,
+        remote_dir="/workspace/out",
+        local_dir=tmp_path / "out",
+    )
+    assert "--protect-args" in cmd_gnu
+
+    def fake_gnu_rsync_v327(cmd, *, capture_output, text, timeout):
+        if "--help" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="  -s, --secluded-args\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="rsync  version 3.2.7  protocol version 31\n", stderr="")
+
+    runpod.rsync_supports_protect_args.cache_clear()
+    monkeypatch.setattr(runpod.subprocess, "run", fake_gnu_rsync_v327)
+    assert runpod.rsync_supports_protect_args() is True
+    runpod.rsync_supports_protect_args.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "valid_key",
+    [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA user@host",
+        "ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA user@host",
+        "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY= user@host",
+        "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQ= user@host",
+        "ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjE= user@host",
+        "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t user@host",
+        "sk-ecdsa-sha2-nistp256@openssh.com AAAA user@host",
+    ],
+)
+def test_audit_m1_read_public_key_accepts_valid_openssh_keys(tmp_path: Path, valid_key: str):
+    key_file = tmp_path / "id.pub"
+    key_file.write_text(f"{valid_key}\n", encoding="utf-8")
+    assert runpod.read_public_key(key_file, required=True) == valid_key
+
+
+@pytest.mark.parametrize(
+    "invalid_key",
+    [
+        "",
+        "   \n",
+        "ssh-ed25519 AAAA\nssh-ed25519 BBBB\n",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+        "ssh-ed25519 AAAA PRIVATE KEY",
+        "ssh-dss AAAAB3NzaC1kc3M= user@host",
+        "ssh-ed25519 not!valid!base64",
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp999 AAAA",
+    ],
+)
+def test_audit_m1_read_public_key_rejects_invalid_and_private_keys(tmp_path: Path, invalid_key: str):
+    key_file = tmp_path / "bad.pub"
+    key_file.write_text(invalid_key, encoding="utf-8")
+    with pytest.raises(ValueError):
+        runpod.read_public_key(key_file, required=True)
+
+
+def test_audit_m1_scrub_secrets_redacts_private_key_blocks():
+    pem = (
+        "prefix -----BEGIN OPENSSH PRIVATE KEY-----\n"
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n"
+        "-----END OPENSSH PRIVATE KEY----- suffix"
+    )
+    scrubbed = runpod.scrub_secrets(pem)
+    assert "b3BlbnNzaC1rZXktdjE" not in scrubbed
+    assert "BEGIN OPENSSH PRIVATE KEY" not in scrubbed
+    assert scrubbed == "prefix <redacted> suffix"
+
+    truncated = "err: -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA"
+    scrubbed_truncated = runpod.scrub_secrets(truncated)
+    assert "MIIEpAIBAAKCAQEA" not in scrubbed_truncated
+    assert scrubbed_truncated == "err: <redacted>"
+
+
+def test_audit_m2_bootstrap_uses_00_first_match_precedence():
+    assert "/etc/ssh/sshd_config.d/00-minidreamer-hardening.conf" in runpod.DEFAULT_BOOTSTRAP_COMMAND
+    assert "99-minidreamer-hardening.conf" not in runpod.DEFAULT_BOOTSTRAP_COMMAND
+
+
+@pytest.mark.parametrize("interrupt_exc", [KeyboardInterrupt("ctrl-c"), runpod.RemoteTerminationRequested("sigterm")])
+def test_audit_m3_rsync_interrupt_still_deletes_pod_and_restores_sigterm(
+    tmp_path: Path, monkeypatch, interrupt_exc: BaseException
+):
+    (tmp_path / "configs").mkdir()
+    train_cfg = tmp_path / "configs" / "train.yaml"
+    train_cfg.write_text("training: {device: null}\n", encoding="utf-8")
+    pub_key = tmp_path / "id_ed25519.pub"
+    pub_key.write_text("ssh-ed25519 AAAA\n", encoding="utf-8")
+    priv_key = tmp_path / "id_ed25519"
+    priv_key.write_text("PRIVATE\n", encoding="utf-8")
+    os.chmod(priv_key, 0o600)
+
+    remote_cfg = tmp_path / "remote.yaml"
+    remote_cfg.write_text(
+        f"""
+provider: runpod
+pod:
+  name_prefix: test
+ssh:
+  user: root
+  private_key_path: {priv_key}
+  public_key_path: {pub_key}
+  strict_host_key_checking: false
+remote: {{}}
+cleanup:
+  terminate_pod: true
+  delete_backoff_seconds: 0.0
+""",
+        encoding="utf-8",
+    )
+
+    orig_sigterm = signal.getsignal(signal.SIGTERM)
+    observed_handlers: dict[str, object] = {}
+    deleted_pods: list[str] = []
+
+    class FakeClient:
+        def __init__(self, api_key: str, api_base: str) -> None:
+            self.api_key = api_key
+            self.api_base = api_base
+
+        def create_pod(self, payload: dict) -> dict:
+            return {"id": "pod-m3"}
+
+        def get_pod(self, pod_id: str) -> dict:
+            return {"id": pod_id, "publicIp": "203.0.113.7", "portMappings": {"22": 22022}}
+
+        def delete_pod(self, pod_id: str) -> dict:
+            handler = signal.getsignal(signal.SIGTERM)
+            observed_handlers["during_delete"] = handler
+            # Simulate SIGTERM arriving during pod deletion: must be deferred, not abort delete!
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+            deleted_pods.append(pod_id)
+            return {}
+
+    def fake_run_command(cmd, *, check=True, timeout=None):
+        if cmd[0] == "rsync":
+            observed_handlers["during_rsync"] = signal.getsignal(signal.SIGTERM)
+            raise interrupt_exc
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNPOD_API_KEY", "secret-m3")
+    monkeypatch.setattr(runpod, "RunPodClient", FakeClient)
+    monkeypatch.setattr(runpod, "wait_for_ssh_ready", lambda *a, **kw: None)
+    monkeypatch.setattr(runpod, "create_source_archive", lambda root, dst: {"file_count": 1})
+    monkeypatch.setattr(runpod, "run_command", fake_run_command)
+    monkeypatch.setattr(runpod, "stream_command", lambda *a, **kw: None)
+
+    out_dir = tmp_path / "out"
+    with pytest.raises(type(interrupt_exc)):
+        runpod.run_remote_training(
+            Namespace(
+                remote_config=remote_cfg,
+                config=train_cfg,
+                output_dir=out_dir,
+                run_name="testm3",
+                keep_pod=False,
+                dry_run=False,
+                api_key_env="RUNPOD_API_KEY",
+                api_base=runpod.RUNPOD_API_BASE,
+            )
+        )
+
+    assert deleted_pods == ["pod-m3"]
+    assert observed_handlers["during_rsync"] is not orig_sigterm
+    assert observed_handlers["during_delete"] is not orig_sigterm
+    assert signal.getsignal(signal.SIGTERM) == orig_sigterm
+
+    manifest = json.loads((out_dir / "remote_runpod_job.json").read_text(encoding="utf-8"))
+    assert manifest["artifact_download_skipped"] == "interrupted"
+    assert manifest["cleanup"]["terminated"] is True
+    assert manifest["status"] == "interrupted"
+    assert "finished_at" in manifest
+
+
+@pytest.mark.parametrize(
+    "bad_pod_id",
+    ["", "../other", "pod/123", "pod?x=1", "pod#frag", "-leading-dash", "pod space", "a" * 129, 12345],
+)
+def test_audit_m4_validate_pod_id_rejects_unsafe_values(bad_pod_id):
+    with pytest.raises(ValueError, match="Invalid RunPod pod_id"):
+        runpod.validate_pod_id(bad_pod_id)  # type: ignore[arg-type]
+
+    client = runpod.RunPodClient(api_key="secret", api_base="https://example.test/v1")
+    with pytest.raises(ValueError, match="Invalid RunPod pod_id"):
+        client.get_pod(bad_pod_id)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Invalid RunPod pod_id"):
+        client.delete_pod(bad_pod_id)  # type: ignore[arg-type]
+
+    if isinstance(bad_pod_id, str) and bad_pod_id:
+        with pytest.raises(ValueError, match="Invalid RunPod pod_id"):
+            runpod.extract_pod_id({"id": bad_pod_id})
+
+
+def test_audit_m4_valid_pod_id_accepted_and_quoted(monkeypatch):
+    seen_urls: list[str] = []
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"id": "pod_abc-123"}'
+
+    def fake_urlopen(request, timeout):
+        seen_urls.append(request.full_url)
+        return FakeResp()
+
+    monkeypatch.setattr(runpod.urllib.request, "urlopen", fake_urlopen)
+    assert runpod.extract_pod_id({"id": "pod_abc-123"}) == "pod_abc-123"
+    client = runpod.RunPodClient(api_key="secret", api_base="https://example.test/v1")
+    client.get_pod("pod_abc-123")
+    client.delete_pod("pod_abc-123")
+    assert seen_urls == [
+        "https://example.test/v1/pods/pod_abc-123",
+        "https://example.test/v1/pods/pod_abc-123",
+    ]
+
+
+@pytest.mark.parametrize(
+    "case_variant",
+    [
+        ".ENV",
+        ".ENV.PRODUCTION",
+        "Artifacts/model.pt",
+        "LOGS/train.log",
+        ".SSH/id_ed25519",
+        "ID_RSA",
+        "ID_ED25519.PUB",
+        "Certs/Server.PEM",
+        "Remote_RunPod_Job.json",
+        "GCP_CREDENTIALS.JSON",
+        "Sub/.DS_STORE",
+    ],
+)
+def test_audit_m5_should_include_source_path_is_case_insensitive(case_variant: str):
+    assert runpod.should_include_source_path(case_variant) is False
+
+
+def test_audit_m5_create_source_archive_rejects_ancestor_symlink_and_normalizes_tar_ids(tmp_path: Path):
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "clean.py").write_text("print('ok')\n", encoding="utf-8")
+    (repo / "symdir").symlink_to(outside_dir)
+
+    with pytest.raises(ValueError, match="symlink"):
+        runpod.create_source_archive(repo, tmp_path / "bad.tar.gz", file_paths=["symdir/secret.py"])
+
+    archive_path = tmp_path / "good.tar.gz"
+    runpod.create_source_archive(repo, archive_path, file_paths=["src/clean.py"])
+    with tarfile.open(archive_path, "r:gz") as tar:
+        members = tar.getmembers()
+        assert len(members) == 2
+        for member in members:
+            assert member.uid == 0
+            assert member.gid == 0
+            assert member.uname == ""
+            assert member.gname == ""
+
+
+def test_audit_m5_git_snapshot_metadata_excludes_untracked_files(monkeypatch, tmp_path: Path):
+    commands: list[list[str]] = []
+
+    def fake_run_command(cmd, *, check=True, timeout=None):
+        commands.append(list(cmd))
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="deadbeef\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=" M src/a.py\n", stderr="")
+
+    monkeypatch.setattr(runpod, "run_command", fake_run_command)
+    meta = runpod.git_snapshot_metadata(tmp_path)
+    assert meta["git_commit"] == "deadbeef"
+    assert meta["git_status_short"] == ["M src/a.py"]
+    assert ["git", "-C", str(tmp_path), "status", "--short", "--untracked-files=no"] in commands
