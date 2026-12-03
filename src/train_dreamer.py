@@ -248,6 +248,7 @@ def evaluate_actor_critic(
     truncated_list: list[float] = []
     goal_visible_flags: list[bool] = []
     success_and_goal_visible = 0
+    success_and_goal_never_visible = 0
     action_counts = np.zeros(action_dim, dtype=np.int64)
     entropies: list[float] = []
     total_episode_ms: list[float] = []
@@ -300,8 +301,11 @@ def evaluate_actor_critic(
             terminated_list.append(float(terminated))
             truncated_list.append(float(truncated))
             goal_visible_flags.append(goal_visible)
-            if ep_success and goal_visible:
-                success_and_goal_visible += 1
+            if ep_success:
+                if goal_visible:
+                    success_and_goal_visible += 1
+                else:
+                    success_and_goal_never_visible += 1
             total_episode_ms.append(ep_elapsed_sec * 1000.0)
             inference_episode_ms.append(ep_infer_sec * 1000.0)
 
@@ -309,6 +313,7 @@ def evaluate_actor_critic(
 
     total_actions = int(action_counts.sum())
     goal_visible_count = int(sum(goal_visible_flags))
+    goal_never_visible_count = num_episodes - goal_visible_count
     returns_arr = np.asarray(returns, dtype=np.float32)
     lengths_arr = np.asarray(lengths, dtype=np.float32)
     successes_arr = np.asarray(successes, dtype=np.float32)
@@ -328,6 +333,12 @@ def evaluate_actor_critic(
         "goal_visible_rate": float(goal_visible_count / max(1, num_episodes)),
         "success_given_goal_visible": (
             float(success_and_goal_visible / goal_visible_count) if goal_visible_count > 0 else None
+        ),
+        "goal_never_visible_episodes": goal_never_visible_count,
+        "success_given_goal_never_visible": (
+            float(success_and_goal_never_visible / goal_never_visible_count)
+            if goal_never_visible_count > 0
+            else None
         ),
         "mean_action_entropy": float(np.mean(entropies)) if entropies else 0.0,
         "ms_per_episode": float(np.mean(total_episode_ms)) if total_episode_ms else 0.0,
@@ -772,6 +783,9 @@ def run_online_dreamer_training(
     collection_cfg = config["collection"]
     eval_cfg = config.get("evaluation", {})
     n_eval_eps = int(eval_episodes if eval_episodes is not None else eval_cfg.get("episodes", 20))
+    final_eval_eps = int(
+        eval_episodes if eval_episodes is not None else eval_cfg.get("final_episodes", n_eval_eps)
+    )
 
     total_env_steps = int(
         collection_cfg.get(
@@ -791,6 +805,16 @@ def run_online_dreamer_training(
     eval_logs: list[dict[str, Any]] = []
     rng = np.random.default_rng(seed)
     t_start = time.perf_counter()
+    joint_update_elapsed_sec = 0.0
+    joint_updates_timed = 0
+    best_eval_key: tuple[float, float] | None = None
+
+    print(
+        f"[dreamer] device={device} seed={seed} target_env_steps={total_env_steps} "
+        f"bootstrap_env_steps={replay.env_steps} replay_episodes={len(replay)} "
+        f"replay_successes={replay.success_episodes}",
+        flush=True,
+    )
 
     # Initial world-model warmup + initial actor-critic training on bootstrap replay
     if resume_checkpoint is None:
@@ -798,6 +822,7 @@ def run_online_dreamer_training(
         initial_joint_updates = int(collection_cfg.get("initial_joint_updates", 100))
 
         if initial_wm_warmup > 0:
+            t_warm = time.perf_counter()
             warmup_logs = train_dreamer_updates(
                 world_model=world_model,
                 actor_critic=actor_critic,
@@ -813,13 +838,20 @@ def run_online_dreamer_training(
                 train_actor_critic=False,
                 start_update_index=wm_updates_done,
             )
+            warm_dt = time.perf_counter() - t_warm
             for row in warmup_logs:
                 row["env_steps"] = replay.env_steps
                 row["phase"] = "wm_warmup"
             train_logs.extend(warmup_logs)
             wm_updates_done += len(warmup_logs)
+            print(
+                f"[dreamer] wm_warmup done: updates={len(warmup_logs)} ({len(warmup_logs) / max(1e-6, warm_dt):.2f} ups) "
+                f"wm_loss={warmup_logs[-1]['wm_loss']:.4f} elapsed={time.perf_counter() - t_start:.1f}s",
+                flush=True,
+            )
 
         if initial_joint_updates > 0:
+            t_init_joint = time.perf_counter()
             init_joint_logs = train_dreamer_updates(
                 world_model=world_model,
                 actor_critic=actor_critic,
@@ -835,19 +867,32 @@ def run_online_dreamer_training(
                 train_actor_critic=True,
                 start_update_index=wm_updates_done,
             )
+            init_joint_dt = time.perf_counter() - t_init_joint
+            joint_update_elapsed_sec += init_joint_dt
+            joint_updates_timed += len(init_joint_logs)
             for row in init_joint_logs:
                 row["env_steps"] = replay.env_steps
                 row["phase"] = "initial_joint"
             train_logs.extend(init_joint_logs)
             wm_updates_done += len(init_joint_logs)
             ac_updates_done += len(init_joint_logs)
+            print(
+                f"[dreamer] initial_joint done: updates={len(init_joint_logs)} "
+                f"({len(init_joint_logs) / max(1e-6, init_joint_dt):.2f} ups) "
+                f"wm_loss={init_joint_logs[-1]['wm_loss']:.4f} "
+                f"actor_loss={init_joint_logs[-1]['actor_loss']:.4f} "
+                f"critic_loss={init_joint_logs[-1]['critic_loss']:.4f} "
+                f"elapsed={time.perf_counter() - t_start:.1f}s",
+                flush=True,
+            )
 
-    def _run_eval_and_checkpoint() -> dict[str, Any]:
+    def _run_eval_and_checkpoint(*, episodes: int, is_final: bool = False) -> dict[str, Any]:
+        nonlocal best_eval_key
         stoch_metrics = evaluate_actor_critic(
             config,
             world_model,
             actor_critic,
-            episodes=n_eval_eps,
+            episodes=episodes,
             seed=seed,
             deterministic=False,
         )
@@ -855,21 +900,33 @@ def run_online_dreamer_training(
             config,
             world_model,
             actor_critic,
-            episodes=n_eval_eps,
+            episodes=episodes,
             seed=seed,
             deterministic=True,
         )
+        joint_ups = float(joint_updates_timed / joint_update_elapsed_sec) if joint_update_elapsed_sec > 0.0 else 0.0
         eval_row = {
             "env_steps": replay.env_steps,
+            "is_final": bool(is_final),
             "wm_updates_done": wm_updates_done,
             "ac_updates_done": ac_updates_done,
             "replay_episodes": len(replay),
             "replay_success_episodes": replay.success_episodes,
+            "joint_updates_per_sec": joint_ups,
             "elapsed_sec": float(time.perf_counter() - t_start),
             "stochastic": stoch_metrics,
             "greedy": greedy_metrics,
         }
         eval_logs.append(eval_row)
+        ckpt_metadata = {
+            "mode": "online_dreamer",
+            "env_steps": replay.env_steps,
+            "is_final": bool(is_final),
+            "wm_updates_done": wm_updates_done,
+            "ac_updates_done": ac_updates_done,
+            "stochastic_success_rate": float(stoch_metrics["success_rate"]),
+            "greedy_success_rate": float(greedy_metrics["success_rate"]),
+        }
         save_dreamer_checkpoint(
             run_dirs["checkpoints"] / f"dreamer_env_steps_{replay.env_steps}.pt",
             world_model=world_model,
@@ -878,17 +935,48 @@ def run_online_dreamer_training(
             wm_optimizer=wm_optimizer,
             actor_optimizer=actor_optimizer,
             critic_optimizer=critic_optimizer,
-            metadata={
-                "mode": "online_dreamer",
-                "env_steps": replay.env_steps,
-                "wm_updates_done": wm_updates_done,
-                "ac_updates_done": ac_updates_done,
-            },
+            metadata=ckpt_metadata,
+        )
+        eval_score_key = (
+            max(float(stoch_metrics["success_rate"]), float(greedy_metrics["success_rate"])),
+            max(float(stoch_metrics["mean_return"]), float(greedy_metrics["mean_return"])),
+        )
+        if best_eval_key is None or eval_score_key >= best_eval_key:
+            best_eval_key = eval_score_key
+            save_dreamer_checkpoint(
+                run_dirs["checkpoints"] / "dreamer_best.pt",
+                world_model=world_model,
+                actor_critic=actor_critic,
+                config=config,
+                wm_optimizer=wm_optimizer,
+                actor_optimizer=actor_optimizer,
+                critic_optimizer=critic_optimizer,
+                metadata={**ckpt_metadata, "is_best": True},
+            )
+        write_jsonl(run_dirs["metrics"] / "eval_metrics.jsonl", eval_logs)
+
+        def _fmt_rate(value: float | None) -> str:
+            return "n/a" if value is None else f"{value * 100.0:.1f}%"
+
+        tag = "FINAL_EVAL" if is_final else "EVAL"
+        print(
+            f"[dreamer][{tag}] env_steps={replay.env_steps}/{total_env_steps} eps={episodes} "
+            f"stoch={stoch_metrics['success_count']}/{episodes} ({stoch_metrics['success_rate'] * 100.0:.1f}%, "
+            f"ret={stoch_metrics['mean_return']:.3f}, gvis={_fmt_rate(stoch_metrics['success_given_goal_visible'])}) "
+            f"greedy={greedy_metrics['success_count']}/{episodes} ({greedy_metrics['success_rate'] * 100.0:.1f}%, "
+            f"ret={greedy_metrics['mean_return']:.3f}, gvis={_fmt_rate(greedy_metrics['success_given_goal_visible'])}) "
+            f"replay_succ={replay.success_episodes}/{len(replay)} joint_ups={joint_ups:.2f} "
+            f"elapsed={eval_row['elapsed_sec']:.1f}s",
+            flush=True,
         )
         return eval_row
 
     # Initial post-bootstrap evaluation
-    _run_eval_and_checkpoint()
+    final_eval_done = replay.env_steps >= total_env_steps
+    _run_eval_and_checkpoint(
+        episodes=final_eval_eps if final_eval_done else n_eval_eps,
+        is_final=final_eval_done,
+    )
     next_eval_step = replay.env_steps + eval_every_env_steps
 
     env = make_env_from_config(config, seed=seed)
@@ -905,6 +993,7 @@ def run_online_dreamer_training(
             rng=rng,
         )
 
+        t_joint = time.perf_counter()
         joint_logs = train_dreamer_updates(
             world_model=world_model,
             actor_critic=actor_critic,
@@ -920,6 +1009,9 @@ def run_online_dreamer_training(
             train_actor_critic=True,
             start_update_index=wm_updates_done,
         )
+        joint_dt = time.perf_counter() - t_joint
+        joint_update_elapsed_sec += joint_dt
+        joint_updates_timed += len(joint_logs)
         for row in joint_logs:
             row["env_steps"] = replay.env_steps
             row["phase"] = "online_joint"
@@ -928,11 +1020,33 @@ def run_online_dreamer_training(
         wm_updates_done += len(joint_logs)
         ac_updates_done += len(joint_logs)
 
+        iter_ups = len(joint_logs) / max(1e-6, joint_dt)
+        avg_ups = joint_updates_timed / max(1e-6, joint_update_elapsed_sec)
+        last_log = joint_logs[-1] if joint_logs else {}
+        print(
+            f"[dreamer] env_steps={replay.env_steps}/{total_env_steps} "
+            f"wm_upd={wm_updates_done} ac_upd={ac_updates_done} "
+            f"replay_succ={replay.success_episodes}/{len(replay)} "
+            f"collect_succ={collect_stats['success_episodes']}/{collect_stats['episodes']} "
+            f"wm_loss={float(last_log.get('wm_loss', 0.0)):.4f} "
+            f"actor_loss={float(last_log.get('actor_loss', 0.0)):.4f} "
+            f"critic_loss={float(last_log.get('critic_loss', 0.0)):.4f} "
+            f"ups={iter_ups:.2f} (avg={avg_ups:.2f}) "
+            f"elapsed={time.perf_counter() - t_start:.1f}s",
+            flush=True,
+        )
+
         if save_replay_each_iter:
             replay.save(run_dirs["replay"])
 
-        if replay.env_steps >= next_eval_step or replay.env_steps >= total_env_steps:
-            _run_eval_and_checkpoint()
+        is_final = replay.env_steps >= total_env_steps
+        if replay.env_steps >= next_eval_step or is_final:
+            _run_eval_and_checkpoint(
+                episodes=final_eval_eps if is_final else n_eval_eps,
+                is_final=is_final,
+            )
+            if is_final:
+                final_eval_done = True
             while next_eval_step <= replay.env_steps:
                 next_eval_step += eval_every_env_steps
 
@@ -940,6 +1054,9 @@ def run_online_dreamer_training(
     replay.save(run_dirs["replay"])
 
     wall_elapsed_sec = float(time.perf_counter() - t_start)
+    joint_updates_per_sec = (
+        float(joint_updates_timed / joint_update_elapsed_sec) if joint_update_elapsed_sec > 0.0 else 0.0
+    )
     save_dreamer_checkpoint(
         run_dirs["checkpoints"] / "dreamer_latest.pt",
         world_model=world_model,
@@ -954,6 +1071,7 @@ def run_online_dreamer_training(
             "wm_updates_done": wm_updates_done,
             "ac_updates_done": ac_updates_done,
             "wall_elapsed_sec": wall_elapsed_sec,
+            "joint_updates_per_sec": joint_updates_per_sec,
         },
     )
 
@@ -968,6 +1086,8 @@ def run_online_dreamer_training(
         "wm_updates_done": wm_updates_done,
         "ac_updates_done": ac_updates_done,
         "wall_elapsed_sec": wall_elapsed_sec,
+        "joint_update_elapsed_sec": float(joint_update_elapsed_sec),
+        "joint_updates_per_sec": joint_updates_per_sec,
         "replay": replay.summary(),
         "final_train": train_logs[-1] if train_logs else {},
         "final_eval": eval_logs[-1] if eval_logs else {},

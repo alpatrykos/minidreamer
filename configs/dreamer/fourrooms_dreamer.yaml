@@ -67,5 +67,6 @@ actor_critic:
 
 evaluation:
   episodes: 50
+  final_episodes: 100
   seeds: [0, 1, 2]
   eval_every_env_steps: 5000

@@ -683,7 +683,7 @@ def test_l1_readme_has_no_local_user_paths():
 
 def test_l2_shell_scripts_avoid_leading_colon_pythonpath():
     scripts = sorted((REPO_ROOT / "scripts").glob("*.sh"))
-    assert len(scripts) == 7
+    assert len(scripts) == 8
     for script in scripts:
         content = script.read_text(encoding="utf-8")
         assert '${PYTHONPATH:-}:' not in content, f"Leading-colon PYTHONPATH in {script.name}"
@@ -1074,3 +1074,37 @@ def test_audit_m5_git_snapshot_metadata_excludes_untracked_files(monkeypatch, tm
     assert meta["git_commit"] == "deadbeef"
     assert meta["git_status_short"] == ["M src/a.py"]
     assert ["git", "-C", str(tmp_path), "status", "--short", "--untracked-files=no"] in commands
+
+
+@pytest.mark.parametrize(
+    "bad_script",
+    [
+        "",
+        "src/train_world_model.py; id",
+        "../evil.py",
+        "/etc/passwd",
+        "src/train_ppo.py",
+        "src/train_dreamer.py --extra",
+        "-c",
+        None,
+        123,
+    ],
+)
+def test_train_script_allowlist_rejects_arbitrary_paths_and_scripts(bad_script):
+    with pytest.raises(ValueError, match="Unsupported train script"):
+        runpod.validate_train_script(bad_script)  # type: ignore[arg-type]
+
+    cfg = {
+        "provider": "runpod",
+        "pod": {"volume_mount_path": "/workspace"},
+        "remote": {},
+        "training": {"script": bad_script},
+    }
+    with pytest.raises(ValueError, match="Unsupported train script"):
+        runpod.build_remote_training_script(cfg, config_path="configs/dreamer/fourrooms_dreamer.yaml", run_name="r1")
+
+
+def test_train_script_allowlist_accepts_only_approved_scripts():
+    assert runpod.ALLOWED_TRAIN_SCRIPTS == frozenset({"src/train_world_model.py", "src/train_dreamer.py"})
+    assert runpod.validate_train_script("src/train_world_model.py") == "src/train_world_model.py"
+    assert runpod.validate_train_script("src/train_dreamer.py") == "src/train_dreamer.py"

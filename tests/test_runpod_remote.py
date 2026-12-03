@@ -396,3 +396,70 @@ def test_runpod_v2_config_and_terminal_status_fail_fast():
             timeout_seconds=10,
             poll_interval_seconds=1,
         )
+
+
+def test_train_script_selection_via_yaml_and_cli_override():
+    base_cfg = minimal_remote_config()
+    default_script = runpod.build_remote_training_script(
+        base_cfg,
+        config_path="configs/fourrooms_world_model.yaml",
+        run_name="run1",
+    )
+    assert "python src/train_world_model.py --config configs/fourrooms_world_model.yaml" in default_script
+
+    yaml_cfg = {**base_cfg, "training": {"script": "src/train_dreamer.py"}}
+    yaml_script = runpod.build_remote_training_script(
+        yaml_cfg,
+        config_path="configs/dreamer/fourrooms_dreamer.yaml",
+        run_name="run2",
+    )
+    assert "python src/train_dreamer.py --config configs/dreamer/fourrooms_dreamer.yaml" in yaml_script
+    assert "export PYTHONUNBUFFERED=1" in yaml_script
+
+    cli_override_script = runpod.build_remote_training_script(
+        base_cfg,
+        config_path="configs/dreamer/fourrooms_dreamer.yaml",
+        run_name="run3",
+        train_script="src/train_dreamer.py",
+    )
+    assert "python src/train_dreamer.py --config configs/dreamer/fourrooms_dreamer.yaml" in cli_override_script
+
+    with pytest.raises(ValueError, match="Unsupported train script"):
+        runpod.build_remote_training_script(
+            base_cfg,
+            config_path="configs/dreamer/fourrooms_dreamer.yaml",
+            run_name="run4",
+            train_script="scripts/evil.py",
+        )
+
+
+def test_runpod_dreamer_config_dry_run(tmp_path: Path, monkeypatch, capsys):
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(repo_root)
+    monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
+
+    remote_cfg = runpod.load_runpod_config("configs/remote/runpod_dreamer.yaml")
+    assert remote_cfg["pod"]["name_prefix"] == "minidreamer-dreamer"
+    assert remote_cfg["training"]["script"] == "src/train_dreamer.py"
+    assert remote_cfg["cleanup"]["terminate_pod"] is True
+
+    summary = runpod.run_remote_training(
+        Namespace(
+            remote_config=Path("configs/remote/runpod_dreamer.yaml"),
+            config=Path("configs/dreamer/fourrooms_dreamer.yaml"),
+            output_dir=tmp_path / "dreamer_out",
+            run_name="dreamer-dry-check",
+            train_script=None,
+            keep_pod=False,
+            dry_run=True,
+            api_key_env="RUNPOD_API_KEY",
+            api_base=runpod.RUNPOD_API_BASE,
+        )
+    )
+    captured = capsys.readouterr()
+    assert summary["dry_run"] is True
+    assert summary["train_script"] == "src/train_dreamer.py"
+    assert summary["pod_payload"]["name"] == "minidreamer-dreamer-dreamer-dry-check"
+    assert "python src/train_dreamer.py --config configs/dreamer/fourrooms_dreamer.yaml" in summary["remote_training_script"]
+    assert "--device cuda" in summary["remote_training_script"]
+    assert "src/train_dreamer.py" in captured.out

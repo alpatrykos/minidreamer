@@ -1,0 +1,10 @@
+extends: runpod_world_model.yaml
+
+pod:
+  name_prefix: minidreamer-dreamer
+
+ssh:
+  rsync_timeout_seconds: 900
+
+training:
+  script: src/train_dreamer.py

@@ -394,6 +394,7 @@ def test_train_dreamer_end_to_end_online_and_offline_smoke(tmp_path: Path):
         },
         "evaluation": {
             "episodes": 2,
+            "final_episodes": 3,
             "eval_every_env_steps": 20,
         },
     }
@@ -404,11 +405,18 @@ def test_train_dreamer_end_to_end_online_and_offline_smoke(tmp_path: Path):
     assert summary["ac_updates_done"] >= 2
     assert summary["env_steps"] >= 60
     assert (online_dir / "checkpoints" / "dreamer_latest.pt").exists()
+    assert (online_dir / "checkpoints" / "dreamer_best.pt").exists()
     assert (online_dir / "metrics" / "train_metrics.jsonl").exists()
     assert (online_dir / "metrics" / "eval_metrics.jsonl").exists()
     assert (online_dir / "metrics" / "run_summary.json").exists()
     assert "stochastic" in summary["final_eval"]
     assert "greedy" in summary["final_eval"]
+    assert summary["final_eval"]["is_final"] is True
+    assert summary["final_eval"]["stochastic"]["episodes"] == 3
+    assert summary["final_eval"]["greedy"]["episodes"] == 3
+    assert "goal_never_visible_episodes" in summary["final_eval"]["stochastic"]
+    assert "success_given_goal_never_visible" in summary["final_eval"]["stochastic"]
+    assert summary["joint_updates_per_sec"] > 0.0
     assert summary["final_eval"]["greedy"]["ms_per_episode"] > 0.0
 
     # Test offline actor-critic mode on the saved checkpoint & replay (verify replay dir untouched)

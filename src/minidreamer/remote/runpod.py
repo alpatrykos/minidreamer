@@ -30,6 +30,8 @@ from minidreamer.utils.common import write_json
 
 RUNPOD_API_BASE = "https://api.runpod.io/v2"
 DEFAULT_RUNPOD_IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
+DEFAULT_TRAIN_SCRIPT = "src/train_world_model.py"
+ALLOWED_TRAIN_SCRIPTS = frozenset({"src/train_world_model.py", "src/train_dreamer.py"})
 SNAPSHOT_MANIFEST_NAME = ".minidreamer_remote_snapshot.json"
 DEFAULT_BOOTSTRAP_COMMAND = (
     "apt-get update && "
@@ -190,6 +192,21 @@ def validate_remote_path(path: str, *, name: str = "remote path") -> str:
     if ".." in PurePosixPath(path).parts:
         raise ValueError(f"Invalid {name} {path!r}; '..' path traversal is not allowed.")
     return path
+
+
+def validate_train_script(script: str) -> str:
+    if not isinstance(script, str) or script not in ALLOWED_TRAIN_SCRIPTS:
+        allowed = ", ".join(sorted(ALLOWED_TRAIN_SCRIPTS))
+        raise ValueError(f"Unsupported train script {script!r}; allowed scripts: {allowed}.")
+    return script
+
+
+def resolve_train_script(remote_config: dict[str, Any], cli_train_script: str | None = None) -> str:
+    if cli_train_script is not None:
+        return validate_train_script(cli_train_script)
+    training_cfg = require_mapping(remote_config.get("training", {}), "training")
+    script = training_cfg.get("script", DEFAULT_TRAIN_SCRIPT)
+    return validate_train_script(script)
 
 
 def validate_api_base(api_base: str) -> str:
@@ -560,9 +577,10 @@ def stream_command(command: Sequence[str], local_log_path: Path | None = None) -
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         assert process.stdout is not None
         for line in process.stdout:
-            print(line, end="")
+            print(line, end="", flush=True)
             if local_log_path_handle is not None:
                 local_log_path_handle.write(line)
+                local_log_path_handle.flush()
         return_code = process.wait()
         if return_code != 0:
             raise subprocess.CalledProcessError(return_code, list(command))
@@ -772,8 +790,10 @@ def build_remote_training_script(
     *,
     config_path: str,
     run_name: str,
+    train_script: str | None = None,
 ) -> str:
     remote_cfg = require_mapping(remote_config.get("remote", {}), "remote")
+    resolved_script = resolve_train_script(remote_config, train_script)
     paths = remote_paths(remote_config, run_name)
     python_bin = str(remote_cfg.get("python", "python3.11"))
     pip_install_args = list(remote_cfg.get("pip_install_args", ["-e", "."]))
@@ -781,7 +801,7 @@ def build_remote_training_script(
     training_command = shell_join(
         [
             "python",
-            "src/train_world_model.py",
+            resolved_script,
             "--config",
             config_path,
             "--output-dir",
@@ -807,6 +827,7 @@ def build_remote_training_script(
             "    raise SystemExit('CUDA is not available inside the RunPod container.')",
             "print({'cuda': True, 'device_count': torch.cuda.device_count(), 'device': torch.cuda.get_device_name(0)})",
             "PY",
+            "export PYTHONUNBUFFERED=1",
             f"{training_command} 2>&1 | tee {shlex.quote(paths['output_dir'])}/logs/remote_train.log",
         ]
     )
@@ -1030,10 +1051,20 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
     public_key = read_public_key(ssh_cfg.get("public_key_path", "~/.ssh/id_ed25519.pub"), required=not args.dry_run)
     payload = build_pod_payload(remote_config, public_key, run_name)
     config_rel = repo_relative_path(args.config, repo_root)
-    remote_script = build_remote_training_script(remote_config, config_path=config_rel, run_name=run_name)
+    train_script = resolve_train_script(remote_config, getattr(args, "train_script", None))
+    remote_script = build_remote_training_script(
+        remote_config,
+        config_path=config_rel,
+        run_name=run_name,
+        train_script=train_script,
+    )
 
     if args.dry_run:
-        dry_run_summary = {"pod_payload": redact_for_manifest(payload), "remote_training_script": remote_script}
+        dry_run_summary = {
+            "pod_payload": redact_for_manifest(payload),
+            "train_script": train_script,
+            "remote_training_script": remote_script,
+        }
         print(json.dumps(dry_run_summary, indent=2, sort_keys=True))
         return {"dry_run": True, **dry_run_summary}
 
@@ -1058,6 +1089,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "run_name": run_name,
         "provider": "runpod",
+        "train_script": train_script,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "pod_payload": redact_for_manifest(payload, secrets=(api_key,)),
         "local_output_dir": str(local_output_dir),
@@ -1146,7 +1178,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
             )
             manifest["timings"]["snapshot_uploaded_at"] = datetime.now(timezone.utc).isoformat()
 
-            print("Starting remote world-model training.")
+            print(f"Starting remote training ({train_script}).", flush=True)
             remote_command = "bash -lc " + shlex.quote(remote_script)
             stream_command(
                 ssh_command(
@@ -1250,11 +1282,21 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train the MiniDreamer world model on a RunPod GPU Pod.")
+    parser = argparse.ArgumentParser(description="Train MiniDreamer on a RunPod GPU Pod.")
     parser.add_argument("--remote-config", type=Path, required=True, help="RunPod remote training config.")
-    parser.add_argument("--config", type=Path, required=True, help="World-model training config from this repository.")
+    parser.add_argument("--config", type=Path, required=True, help="Training config from this repository.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Local artifact directory to download into.")
     parser.add_argument("--run-name", type=str, default=None, help="Optional stable name for the remote run.")
+    parser.add_argument(
+        "--train-script",
+        type=str,
+        default=None,
+        help=(
+            "Training entrypoint to run remotely "
+            f"(allowed: {', '.join(sorted(ALLOWED_TRAIN_SCRIPTS))}). "
+            "Overrides training.script in the remote config."
+        ),
+    )
     parser.add_argument("--keep-pod", action="store_true", help="Leave the RunPod pod running after training finishes.")
     parser.add_argument("--dry-run", action="store_true", help="Print the RunPod payload and remote script without network access.")
     parser.add_argument("--api-key-env", type=str, default="RUNPOD_API_KEY", help="Environment variable containing the RunPod API key.")
