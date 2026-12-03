@@ -96,6 +96,7 @@ class WorldModel(nn.Module):
         obs: torch.Tensor,
         actions: torch.Tensor,
         sample: bool = True,
+        decode: bool = True,
     ) -> WorldModelOutputs:
         if obs.dim() != 5:
             raise ValueError(f"Expected obs shape [B, T+1, C, H, W], got {obs.shape}.")
@@ -131,7 +132,7 @@ class WorldModel(nn.Module):
         flat_features = features.reshape(batch_size * time_steps, -1)
         reward_pred = self.reward_head(flat_features).reshape(batch_size, time_steps)
         done_logits = self.done_head(flat_features).reshape(batch_size, time_steps)
-        if self.decoder is not None:
+        if decode and self.decoder is not None:
             flat_recon = self.decoder(flat_features)
             recon_tensor = flat_recon.reshape(batch_size, time_steps, *flat_recon.shape[1:])
         else:
@@ -147,19 +148,27 @@ class WorldModel(nn.Module):
             reconstructions=recon_tensor,
         )
 
-    def compute_losses(self, batch: dict[str, torch.Tensor], config: dict[str, Any]) -> dict[str, torch.Tensor]:
-        outputs = self.observe_sequence(batch["obs"], batch["actions"], sample=True)
+    def compute_losses_from_outputs(
+        self,
+        outputs: WorldModelOutputs,
+        batch: dict[str, torch.Tensor],
+        config: dict[str, Any],
+    ) -> dict[str, torch.Tensor]:
         training_cfg = config["training"]
         rewards = batch["rewards"]
         mask = batch["mask"]
+        if bool(training_cfg.get("binary_reward_target", False)):
+            reward_target = (rewards > 0.0).to(rewards.dtype)
+        else:
+            reward_target = rewards
 
-        reward_sq_err = F.mse_loss(outputs.reward_pred, rewards, reduction="none")
+        reward_sq_err = F.mse_loss(outputs.reward_pred, reward_target, reduction="none")
         reward_pos_weight = float(training_cfg.get("reward_pos_weight", 1.0))
         if reward_pos_weight != 1.0:
             reward_weights = torch.where(
-                rewards > 0.0,
-                torch.full_like(rewards, reward_pos_weight),
-                torch.ones_like(rewards),
+                reward_target > 0.0,
+                torch.full_like(reward_target, reward_pos_weight),
+                torch.ones_like(reward_target),
             )
             reward_loss = masked_mean(reward_sq_err * reward_weights, mask)
         else:
@@ -238,6 +247,10 @@ class WorldModel(nn.Module):
             "reward_mse": reward_sq_err.mul(mask).sum() / mask.sum().clamp_min(1.0),
             "done_bce": F.binary_cross_entropy_with_logits(outputs.done_logits, done_target, reduction="none").mul(mask).sum() / mask.sum().clamp_min(1.0),
         }
+
+    def compute_losses(self, batch: dict[str, torch.Tensor], config: dict[str, Any]) -> dict[str, torch.Tensor]:
+        outputs = self.observe_sequence(batch["obs"], batch["actions"], sample=True)
+        return self.compute_losses_from_outputs(outputs, batch, config)
 
     def posterior_step(
         self,

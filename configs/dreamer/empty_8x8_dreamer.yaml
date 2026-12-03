@@ -1,0 +1,33 @@
+extends: ./fourrooms_dreamer.yaml
+
+project:
+  name: minidreamer-empty-8x8-dreamer
+  seed: 0
+
+env:
+  id: MiniGrid-Empty-8x8-v0
+  action_space: full
+
+replay:
+  sequence_length: 16
+  batch_size: 16
+
+collection:
+  bootstrap_env_steps: 1000
+  bootstrap_success_threshold: 10
+  bootstrap_fallback_policy: restricted_random_3_actions
+  bootstrap_env_step_cap: 2000
+  total_env_steps: 5000
+  collect_steps_per_iteration: 500
+  initial_wm_warmup_updates: 200
+  initial_joint_updates: 100
+  updates_per_iteration: 100
+  random_action_fraction: 0.05
+  save_replay_each_iteration: false
+
+actor_critic:
+  imagine_batch_size: 256
+
+evaluation:
+  episodes: 20
+  eval_every_env_steps: 1000

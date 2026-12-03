@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from minidreamer.models.actor_critic import DreamerActorCritic
 from minidreamer.models.world_model import WorldModel
 
 
@@ -51,26 +52,9 @@ def load_checkpoint_payload(
     return payload
 
 
-def save_world_model_checkpoint(
-    path: str | Path,
-    model: WorldModel,
-    config: dict[str, Any],
-    optimizer: torch.optim.Optimizer | None = None,
-    metadata: dict[str, Any] | None = None,
-    rng_state: dict[str, Any] | None = None,
-) -> None:
+def _save_payload_atomic(path: str | Path, payload: dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "model_state": model.state_dict(),
-        "config": sanitize_checkpoint_value(config),
-        "metadata": sanitize_checkpoint_value(metadata or {}),
-    }
-    if optimizer is not None:
-        payload["optimizer_state"] = optimizer.state_dict()
-    if rng_state is not None:
-        payload["rng_state"] = sanitize_checkpoint_value(rng_state)
-
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -90,6 +74,26 @@ def save_world_model_checkpoint(
         raise
 
 
+def save_world_model_checkpoint(
+    path: str | Path,
+    model: WorldModel,
+    config: dict[str, Any],
+    optimizer: torch.optim.Optimizer | None = None,
+    metadata: dict[str, Any] | None = None,
+    rng_state: dict[str, Any] | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "model_state": model.state_dict(),
+        "config": sanitize_checkpoint_value(config),
+        "metadata": sanitize_checkpoint_value(metadata or {}),
+    }
+    if optimizer is not None:
+        payload["optimizer_state"] = optimizer.state_dict()
+    if rng_state is not None:
+        payload["rng_state"] = sanitize_checkpoint_value(rng_state)
+    _save_payload_atomic(path, payload)
+
+
 def load_world_model_checkpoint(
     path: str | Path,
     action_dim: int,
@@ -100,4 +104,46 @@ def load_world_model_checkpoint(
     model = WorldModel.from_config(config, action_dim=action_dim)
     model.load_state_dict(payload["model_state"])
     return model, config, payload.get("metadata", {})
+
+
+def save_dreamer_checkpoint(
+    path: str | Path,
+    world_model: WorldModel,
+    actor_critic: DreamerActorCritic,
+    config: dict[str, Any],
+    wm_optimizer: torch.optim.Optimizer | None = None,
+    actor_optimizer: torch.optim.Optimizer | None = None,
+    critic_optimizer: torch.optim.Optimizer | None = None,
+    metadata: dict[str, Any] | None = None,
+    rng_state: dict[str, Any] | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "model_state": world_model.state_dict(),
+        "actor_critic_state": actor_critic.state_dict(),
+        "config": sanitize_checkpoint_value(config),
+        "metadata": sanitize_checkpoint_value(metadata or {}),
+    }
+    if wm_optimizer is not None:
+        payload["wm_optimizer_state"] = wm_optimizer.state_dict()
+    if actor_optimizer is not None:
+        payload["actor_optimizer_state"] = actor_optimizer.state_dict()
+    if critic_optimizer is not None:
+        payload["critic_optimizer_state"] = critic_optimizer.state_dict()
+    if rng_state is not None:
+        payload["rng_state"] = sanitize_checkpoint_value(rng_state)
+    _save_payload_atomic(path, payload)
+
+
+def load_dreamer_checkpoint(
+    path: str | Path,
+    action_dim: int,
+    map_location: str | torch.device | None = None,
+) -> tuple[WorldModel, DreamerActorCritic, dict[str, Any], dict[str, Any]]:
+    payload = load_checkpoint_payload(path, map_location=map_location)
+    config = payload["config"]
+    world_model = WorldModel.from_config(config, action_dim=action_dim)
+    world_model.load_state_dict(payload["model_state"])
+    actor_critic = DreamerActorCritic.from_config(config, action_dim=action_dim)
+    actor_critic.load_state_dict(payload["actor_critic_state"])
+    return world_model, actor_critic, config, payload.get("metadata", {})
 

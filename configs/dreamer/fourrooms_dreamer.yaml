@@ -1,0 +1,71 @@
+extends: ../fourrooms_world_model.yaml
+
+project:
+  name: minidreamer-fourrooms-dreamer
+  seed: 0
+
+env:
+  id: MiniGrid-FourRooms-v0
+  action_space: full
+
+replay:
+  capacity_episodes: 5000
+  sequence_length: 32
+  batch_size: 32
+  train_fraction: 0.8
+  val_fraction: 0.1
+  test_fraction: 0.1
+
+collection:
+  bootstrap_env_steps: 5000
+  bootstrap_success_threshold: 20
+  bootstrap_fallback_policy: restricted_random_3_actions
+  bootstrap_env_step_cap: 20000
+  total_env_steps: 100000
+  collect_steps_per_iteration: 1000
+  initial_wm_warmup_updates: 500
+  initial_joint_updates: 250
+  updates_per_iteration: 250
+  random_action_fraction: 0.05
+  save_replay_each_iteration: false
+
+training:
+  lr: 0.0003
+  grad_clip_norm: 100.0
+  beta_kl: 1.0
+  free_nats: 1.0
+  beta_recon: 100.0
+  recon_chroma_weight: 50.0
+  beta_reward: 50.0
+  reward_pos_weight: 1.0
+  beta_done: 1.0
+  done_target: terminated
+  done_pos_weight: 20.0
+  binary_reward_target: true
+  positive_sequence_fraction: 0.25
+
+actor_critic:
+  hidden_dim: 256
+  num_layers: 2
+  unimix: 0.01
+  horizon: 15
+  discount: 0.99
+  lambda_: 0.95
+  entropy_coef: 0.003
+  actor_lr: 0.0001
+  critic_lr: 0.0003
+  actor_grad_clip_norm: 100.0
+  critic_grad_clip_norm: 100.0
+  ema_decay: 0.98
+  return_ema_decay: 0.99
+  return_scale_min: 1.0
+  imagine_sample: true
+  imagine_batch_size: 512
+  ac_updates_per_wm_update: 1
+  offline_updates: 1000
+  offline_eval_every_updates: 500
+
+evaluation:
+  episodes: 50
+  seeds: [0, 1, 2]
+  eval_every_env_steps: 5000
