@@ -19,27 +19,35 @@ The repository contains:
 - MiniGrid RGB environment wrappers (`full` 7-action and `restricted_3` navigation spaces) and bootstrap trajectory collection
 - Episode-aware replay buffer with reproducible train/val/test splits and randomized-offset positive sequence oversampling
 - CNN encoder, Gaussian RSSM, reward/done heads, and chroma-weighted RGB decoder
-- Latent `DiscreteActor` (unimix categorical) + EMA `ValueCritic` trained via imagined $\lambda$-returns (`src/train_dreamer.py`)
+- Latent `DiscreteActor` (unimix categorical) + EMA `ValueCritic` trained via imagined $\lambda$-returns (`src/train_dreamer.py`), including **Plan2Explore latent disagreement curiosity** and **decoupled dual-actor exploration** (`task_actor_critic` + `explorer_actor_critic` with unprivileged handoff)
 - Discrete CEM planner with termination-aware return scoring and world-model diagnostic suite (`src/minidreamer/diagnostics.py`)
 - Offline world-model trainer with resume support (`src/train_world_model_offline.py`) for controlled ablations on frozen replays
-- Hardened RunPod GPU remote launcher (`src/minidreamer/remote/runpod.py`) and PPO baseline (`src/minidreamer/baselines/train_ppo.py`)
+- Hardened RunPod GPU remote launcher (`src/minidreamer/remote/runpod.py`) with **multi-seed / multi-job GPU packing** (`--seeds`, `--job`), plus PPO baseline (`src/minidreamer/baselines/train_ppo.py`)
 
 ## Headline Results (`MiniGrid-FourRooms-v0`, Full-7 Actions)
 
-Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), and `100k` online RunPod RTX 4090 metrics are documented in [results.md](results.md). *(All `FourRooms` runs below are currently single-seed `seed=0`; multi-seed confirmation is pending.)*
+Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostic, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
 
-| Method | Training Env Steps | Eval Episodes | Win Rate | Mean Return | Latency (`ms/ep`) |
-|:---|---:|---:|---:|---:|---:|
-| Random Policy | `0` | `100` | `3.0%` | `0.021` | — |
-| Frozen Baseline WM + CEM | `100,004` | `100` | `4.0%` | `0.034` | — |
-| Exp 3 Offline WM + CEM (`discount=0.85`) | `100,004` *(frozen replay)* | `50` | `14.0%` | `0.080` | `11,850` *(MPS)* |
-| PPO Baseline | `100,000` | `100` | `14.0%` | `0.134` | — |
-| **Online MiniDreamer `100k` Latest (Stoch / Greedy)** | **`100,085`** | **`100`** | **`30.0%` / `28.0%`** | **`0.221` / `0.217`** | **`113.4` / `102.3`** *(CUDA)* |
-| *Online MiniDreamer `95.2k` Best (Greedy)* | *`95,228`* | *`100`* | ***`35.0%`*** | ***`0.247`*** | *`~102`* |
+| Method | Training Env Steps | Eval Split (`N`, Seeds) | Win Rate | Mean Return | Notes |
+|:---|---:|:---|---:|---:|:---|
+| Random Policy | `0` | `N=100` (`0..99`, `s0`) | `3.0%` | `0.021` | Full-7 clean eval |
+| Frozen Baseline WM + CEM | `100,004` | `N=100` (`0..99`, `s0`) | `4.0%` | `0.034` | Goal-blind baseline |
+| Exp 3 Offline WM + CEM (`discount=0.85`) | `100,004` *(frozen)* | `N=50` (`0..49`, `s0`) | `14.0%` | `0.080` | `11,850 ms/ep` (MPS) |
+| PPO Baseline | `100,000` | `N=100` (`0..99`, `s0`) | `14.0%` | `0.134` | Model-free baseline |
+| Exp 4 Coupled Plan2Explore (`latest`, Greedy/Stoch) | `100,052` | `N=100` (`0..99`, `s0`) | `0.0%` | `0.000` | Wireheaded (`V=1.88–2.20 > 1.0`) |
+| Dreamer Baseline `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`2 seeds: 0,1`)* | `35.8% ± 9.6%` / `37.0% ± 9.2%` | `0.271` / `0.269` | `~102–113 ms/ep` (CUDA) |
+| **Exp 4b Decoupled `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`47.2% ± 9.0%` / `48.5% ± 11.4%`** | **`0.351` / `0.342`** | **`+11.4` / `+11.5 pp` vs Base** (`2/2` matched seeds) |
+| **Exp 4b Decoupled Best Ckpt (Greedy)** | **`80k–95k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`51.5% ± 10.8%`** | **`0.373`** | **`+4.5 pp` vs Base** (`47.0%`); `exp4b_seed1 = 64.0%` |
+| *Exp 4b `V_task`-Gated Latest (Greedy, Diagnostic)* | *`100k`* | *Held-Out `N=200` (`seed=0` only)* | ***`55.5%`*** *(`111/200`)* | ***`0.395`*** | *`+14.5 pp` vs `41.0%` (`p=0.0001`); `best.pt` fragile (`43.5%`)* |
 
-Online MiniDreamer (`100k` on RTX 4090, `62.4 min`, `$0.93` GPU cost) more than doubles both `100k` PPO (`14%`) and Exp 3 CEM (`14%`), achieves `7.5×` the frozen world-model baseline (`4%`), and runs `20–27×` faster per episode than CEM on the same MPS hardware (`432–584 ms/ep` vs. `11,850 ms/ep`), and `~102–113 ms/ep` on RTX 4090 CUDA.
+*\*Multi-seed values report `mean ± sample std (ddof=1)` on unseen held-out `seeds 100..299`; `baseline_seed2` is pending for an exact 3-vs-3 paired comparison.*
 
-![Online MiniDreamer FourRooms Learning Curve](plots/dreamer_fourrooms_learning_curve.png)
+- **Why Decoupling Matters (Exp 4 → Exp 4b):** Coupling positive-only z-scored Plan2Explore bonuses into a single Actor-Critic inflated imagined critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins despite `60–74%` goal visibility). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0` across all 3 seeds) and a quarantined `explorer_actor_critic` (`70.0% ± 3.6%` held-out `gvis`) with unprivileged 40% `[20, 50]` handoff lifted unbiased `latest` held-out win rates by **`+11.4–11.5 pp`** (`47.2%` greedy / `48.5%` stoch) and peaked at **`64.0%`** on `exp4b_seed1` (`best` greedy).
+- **3× GPU-Packed RunPod Economics:** Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed in **`99.3 min`** for **`$1.47` total (`$0.49 / run`**, `3.08×` cheaper than `$1.51` single-job) while retaining **`98%`** of single-job Exp 4b update throughput (`4.31–4.33 ups`).
+
+![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
+
+![Exp 4 Wireheading Diagnosis and Exp 4b Multi-Seed Confirmation](plots/dreamer_exp4_vs_exp4b_diagnosis.png)
 
 ![World-Model Visual Grounding and 5-Step Open-Loop Dreams](plots/reconstruction_examples.png)
 
@@ -80,9 +88,16 @@ PYTHONPATH=src python3.11 src/train_dreamer.py \
 ```
 
 ```bash
+# Baseline online MiniDreamer on FourRooms
 PYTHONPATH=src python3.11 src/train_dreamer.py \
   --config configs/dreamer/fourrooms_dreamer.yaml \
   --output-dir artifacts/dreamer_fourrooms \
+  --device cuda
+
+# Exp 4b: Decoupled Dual-Actor Plan2Explore on FourRooms
+PYTHONPATH=src python3.11 src/train_dreamer.py \
+  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
+  --output-dir artifacts/dreamer_fourrooms_exp4b \
   --device cuda
 ```
 
@@ -106,8 +121,28 @@ Launch online MiniDreamer on a RunPod RTX 4090 Pod (auto-terminates on completio
 # Inspect payload and remote script without contacting RunPod
 ./scripts/train_dreamer_runpod.sh --dry-run
 
-# Launch live RunPod GPU run
-RUNPOD_API_KEY=... ./scripts/train_dreamer_runpod.sh
+# Launch single live RunPod GPU run (e.g., Exp 4b Decoupled)
+RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
+  --remote-config configs/remote/runpod_dreamer.yaml \
+  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
+  --output-dir artifacts/dreamer_fourrooms_exp4b_runpod
+
+# Pack 3 concurrent seeded runs onto ONE RTX 4090 pod (~$0.49/run)
+RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
+  --remote-config configs/remote/runpod_dreamer.yaml \
+  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
+  --seeds 0,1,2 \
+  --threads-per-job 4 \
+  --output-dir artifacts/dreamer_fourrooms_exp4b_3seed
+
+# Or pack heterogeneous name:config:seed jobs onto ONE pod
+RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
+  --remote-config configs/remote/runpod_dreamer.yaml \
+  --job exp4b_seed1:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:1 \
+  --job exp4b_seed2:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:2 \
+  --job baseline_seed1:configs/dreamer/fourrooms_dreamer.yaml:1 \
+  --threads-per-job 4 \
+  --output-dir artifacts/dreamer_fourrooms_3seed_pack_runpod
 ```
 
 Launch the PlaNet/CEM world-model trainer on RunPod:

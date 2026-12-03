@@ -19,11 +19,54 @@ DREAMER_METRICS_DIR = (
     / "dreamer-fourrooms-100k-20261203T115127Z"
     / "metrics"
 )
+EXP4_METRICS_DIR = (
+    ROOT / "artifacts" / "dreamer_fourrooms_exp4_100k_runpod" / "metrics"
+)
+EXP4B_METRICS_DIR = (
+    ROOT / "artifacts" / "dreamer_fourrooms_exp4b_100k_runpod" / "metrics"
+)
 BASELINE_EVAL_PATH = (
     ROOT / "artifacts" / "world_model" / "metrics" / "planner_eval_latest_clean.json"
 )
 PPO_SUMMARY_PATH = ROOT / "artifacts" / "ppo" / "metrics" / "run_summary.json"
 DREAMS_PAYLOAD_PATH = ROOT / "artifacts" / "dream_viz" / "dreams_payload.json"
+
+# Verified unseen held-out N=200 (seeds 100..299) evaluation metrics
+# from the read-only CPU evaluation harness (weights_only=True, max_steps=100, Full-7).
+HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = {
+    "latest_greedy": {
+        "baseline": [29.0, 42.5],        # seeds 0, 1 (seed 2 pending)
+        "exp4b": [41.0, 57.5, 43.0],     # seeds 0, 1, 2
+    },
+    "latest_stoch": {
+        "baseline": [30.5, 43.5],        # seeds 0, 1
+        "exp4b": [40.0, 61.5, 44.0],     # seeds 0, 1, 2
+    },
+    "best_greedy": {
+        "baseline": [36.5, 57.5],        # seeds 0, 1
+        "exp4b": [45.0, 64.0, 45.5],     # seeds 0, 1, 2
+    },
+    "best_stoch": {
+        "baseline": [37.0, 48.0],        # seeds 0, 1
+        "exp4b": [43.0, 56.5, 41.0],     # seeds 0, 1, 2
+    },
+}
+
+HELDOUT_N200_MEAN_RETURNS: dict[str, dict[str, list[float]]] = {
+    "latest_greedy": {
+        "baseline": [0.2218, 0.3205],
+        "exp4b": [0.3154, 0.4207, 0.3162],
+    },
+    "best_greedy": {
+        "baseline": [0.2634, 0.3864],
+        "exp4b": [0.3338, 0.4433, 0.3415],
+    },
+}
+
+# Verified $0.00 unprivileged V_task-gated switching diagnostic on seed=0, held-out N=200
+# (latest greedy, stepwise threshold V >= 0.7875 locked on dev seeds 0..99).
+VGATE_SEED0_LATEST_GREEDY_WIN = 55.5     # 111/200 (McNemar p=0.0001 vs 41.0% standalone)
+VGATE_SEED0_LATEST_GREEDY_RET = 0.3952
 
 
 def _load_json(path: Path) -> dict:
@@ -187,7 +230,7 @@ def generate_learning_curve() -> Path:
         0.5,
         0.01,
         "17-point eval trajectory (50-ep scheduled evals from 20k to 95.2k; 100-ep final eval at 100.1k). "
-        "Single seed (seed=0); multi-seed confirmation pending.",
+        "Baseline seed=0; see Exp 4b multi-seed held-out results in results.md.",
         ha="center",
         fontsize=8.2,
         color="#475569",
@@ -203,108 +246,543 @@ def generate_learning_curve() -> Path:
 def generate_method_comparison() -> Path:
     baseline_eval = _load_json(BASELINE_EVAL_PATH)
     ppo_summary = _load_json(PPO_SUMMARY_PATH)
-    dreamer_summary = _load_json(DREAMER_METRICS_DIR / "run_summary.json")
+    exp4_summary = _load_json(EXP4_METRICS_DIR / "run_summary.json")
+
+    base_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["baseline"]
+    exp4b_latest_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["exp4b"]
+    exp4b_best_ho_wins = HELDOUT_N200_WIN_RATES["best_greedy"]["exp4b"]
+
+    base_ho_rets = HELDOUT_N200_MEAN_RETURNS["latest_greedy"]["baseline"]
+    exp4b_latest_ho_rets = HELDOUT_N200_MEAN_RETURNS["latest_greedy"]["exp4b"]
+    exp4b_best_ho_rets = HELDOUT_N200_MEAN_RETURNS["best_greedy"]["exp4b"]
 
     methods = [
-        "Random\n(100 ep)",
-        "Frozen WM\nCEM\n(100 ep)",
-        "Exp 3 WM\nCEM\n(50 ep)",
-        "PPO\n100k\n(100 ep)",
-        "Dreamer\n100k Greedy\n(100 ep)",
-        "Dreamer\n100k Stoch\n(100 ep)",
-        "Dreamer\n95.2k Best*\n(100 ep)",
+        "Random\n(1s, N=100)",
+        "Frozen WM\nCEM\n(1s, N=100)",
+        "Exp 3 WM\nCEM\n(1s, N=50)",
+        "PPO\n100k\n(1s, N=100)",
+        "Exp 4\nCoupled\n(1s, N=100)",
+        "Dreamer Base\nLatest\n(2s, HO 200)",
+        "Exp 4b\nLatest\n(3s, HO 200)",
+        "Exp 4b\nBest Ckpt\n(3s, HO 200)",
+        "Exp 4b\nV_task-Gate*\n(s0, HO 200)",
     ]
     win_rates = [
         baseline_eval["random"]["success_rate"] * 100.0,
         baseline_eval["planner_clean"]["success_rate"] * 100.0,
         14.0,  # Exp 3 @ 5k Full-7 CEM (gamma=0.85, 7/50, seeds 0..49)
         ppo_summary["success_rate"] * 100.0,
-        dreamer_summary["final_eval"]["greedy"]["success_rate"] * 100.0,
-        dreamer_summary["final_eval"]["stochastic"]["success_rate"] * 100.0,
-        35.0,  # dreamer_best.pt @ 95.2k clean 100-ep greedy eval (35/100)
+        exp4_summary["final_eval"]["greedy"]["success_rate"] * 100.0,
+        float(np.mean(base_ho_wins)),
+        float(np.mean(exp4b_latest_ho_wins)),
+        float(np.mean(exp4b_best_ho_wins)),
+        VGATE_SEED0_LATEST_GREEDY_WIN,
     ]
     mean_returns = [
         baseline_eval["random"]["mean_return"],
         baseline_eval["planner_clean"]["mean_return"],
         0.07988,  # Exp 3 @ 5k Full-7 CEM (50 ep)
         ppo_summary["mean_return"],
-        dreamer_summary["final_eval"]["greedy"]["mean_return"],
-        dreamer_summary["final_eval"]["stochastic"]["mean_return"],
-        0.247,  # dreamer_best.pt @ 95.2k clean 100-ep greedy eval
+        exp4_summary["final_eval"]["greedy"]["mean_return"],
+        float(np.mean(base_ho_rets)),
+        float(np.mean(exp4b_latest_ho_rets)),
+        float(np.mean(exp4b_best_ho_rets)),
+        VGATE_SEED0_LATEST_GREEDY_RET,
     ]
     colors = [
-        "#94a3b8",
-        "#64748b",
-        "#0ea5e9",
-        "#7c3aed",
-        "#ea580c",
-        "#2563eb",
-        "#15803d",
+        "#94a3b8",  # Random
+        "#64748b",  # Frozen WM CEM
+        "#0ea5e9",  # Exp 3 CEM
+        "#7c3aed",  # PPO 100k
+        "#dc2626",  # Exp 4 wireheaded
+        "#ea580c",  # Dreamer Baseline (2s, HO 200)
+        "#2563eb",  # Exp 4b Latest (3s, HO 200)
+        "#15803d",  # Exp 4b Best (3s, HO 200)
+        "#0d9488",  # Exp 4b V_task-Gate* (s0 diag, HO 200)
     ]
 
+    seed_dots_win: dict[int, list[tuple[int, float]]] = {
+        5: list(enumerate(base_ho_wins)),
+        6: list(enumerate(exp4b_latest_ho_wins)),
+        7: list(enumerate(exp4b_best_ho_wins)),
+    }
+    seed_dots_ret: dict[int, list[tuple[int, float]]] = {
+        5: list(enumerate(base_ho_rets)),
+        6: list(enumerate(exp4b_latest_ho_rets)),
+        7: list(enumerate(exp4b_best_ho_rets)),
+    }
+    seed_styles = {
+        0: ("o", "#0f172a", "Seed 0"),
+        1: ("D", "#facc15", "Seed 1"),
+        2: ("^", "#f43f5e", "Seed 2"),
+    }
+    seed_offsets = {
+        2: [-0.11, 0.11],
+        3: [-0.15, 0.0, 0.15],
+    }
+
     x = np.arange(len(methods))
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.1))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.0, 5.9))
 
-    bars1 = ax1.bar(x, win_rates, color=colors, width=0.62, edgecolor="#1e293b", linewidth=0.5)
-    ax1.set_title("Success Rate (%)")
-    ax1.set_ylabel("Win Rate (%)")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(methods, fontsize=8.2)
-    ax1.set_ylim(0, 42)
-    ax1.grid(True, axis="y", alpha=0.65)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    for bar, val in zip(bars1, win_rates):
-        ax1.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            val + 0.9,
-            f"{val:.0f}%",
+    def _draw_panel(
+        ax: plt.Axes,
+        values: list[float],
+        seed_dots: dict[int, list[tuple[int, float]]],
+        title: str,
+        ylabel: str,
+        ylim_top: float,
+        fmt_fn,
+        is_win_panel: bool,
+    ) -> None:
+        bars = ax.bar(
+            x,
+            values,
+            color=colors,
+            width=0.64,
+            edgecolor="#1e293b",
+            linewidth=0.6,
+            zorder=2,
+        )
+        # Hatch the single-seed diagnostic bar so it stands out visually
+        bars[8].set_hatch("///")
+        bars[8].set_edgecolor("#134e4a")
+
+        # Vertical split divider between standard s0 evals and unseen held-out N=200
+        ax.axvline(4.5, color="#94a3b8", linestyle="--", linewidth=1.1, zorder=1)
+        ax.text(
+            2.0,
+            ylim_top * 0.945,
+            "Standard Eval (seed=0, N=50 / 100)",
             ha="center",
-            va="bottom",
-            fontsize=9.2,
+            va="top",
+            fontsize=8.3,
+            fontweight="bold",
+            color="#475569",
+            bbox={"boxstyle": "round,pad=0.22", "fc": "#f8fafc", "ec": "#cbd5e1", "lw": 0.7},
+        )
+        ax.text(
+            6.75,
+            ylim_top * 0.945,
+            "Unseen Held-Out N=200 (seeds 100..299, Greedy)",
+            ha="center",
+            va="top",
+            fontsize=8.3,
             fontweight="bold",
             color="#0f172a",
+            bbox={"boxstyle": "round,pad=0.22", "fc": "#eff6ff", "ec": "#93c5fd", "lw": 0.7},
         )
 
-    bars2 = ax2.bar(x, mean_returns, color=colors, width=0.62, edgecolor="#1e293b", linewidth=0.5)
-    ax2.set_title("Mean Episode Return")
-    ax2.set_ylabel("Mean Return")
-    ax2.set_xticks(x)
-    ax2.set_xticklabels(methods, fontsize=8.2)
-    ax2.set_ylim(0, 0.30)
-    ax2.grid(True, axis="y", alpha=0.65)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    for bar, val in zip(bars2, mean_returns):
-        ax2.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            val + 0.006,
-            f"{val:.3f}",
-            ha="center",
-            va="bottom",
-            fontsize=8.9,
-            fontweight="bold",
-            color="#0f172a",
+        # Plot individual seed markers for multi-seed bars
+        seen_labels: set[str] = set()
+        for idx, pts in seed_dots.items():
+            offsets = seed_offsets[len(pts)]
+            for (seed_id, yval), dx in zip(pts, offsets):
+                marker, mcolor, mlabel = seed_styles[seed_id]
+                ax.scatter(
+                    [idx + dx],
+                    [yval],
+                    marker=marker,
+                    s=46,
+                    color=mcolor,
+                    edgecolor="#0f172a",
+                    linewidth=0.85,
+                    zorder=5,
+                    label=mlabel if mlabel not in seen_labels else None,
+                )
+                seen_labels.add(mlabel)
+
+        # Annotate bar values without colliding with overlaid seed dots
+        for idx, (bar, val) in enumerate(zip(bars, values)):
+            cx = bar.get_x() + bar.get_width() / 2.0
+            if idx == 4:
+                # Wireheaded 0% bar
+                label_txt = "0%\n(wire-\nheaded)" if is_win_panel else "0.000\n(wire-\nheaded)"
+                ax.text(
+                    cx,
+                    ylim_top * 0.02,
+                    label_txt,
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.6,
+                    fontweight="bold",
+                    color="#b91c1c",
+                    linespacing=1.05,
+                )
+            elif idx in seed_dots:
+                # Place mean label cleanly inside the lower-middle of the bar,
+                # well below the lowest per-seed dot (29.0% / 0.222) so bar mean
+                # and individual seed markers are completely unambiguous.
+                label_y = 13.5 if is_win_panel else 0.095
+                ax.text(
+                    cx,
+                    label_y,
+                    f"mean\n{fmt_fn(val)}",
+                    ha="center",
+                    va="center",
+                    fontsize=8.1,
+                    fontweight="bold",
+                    color="#ffffff",
+                    linespacing=1.15,
+                    zorder=4,
+                )
+            else:
+                pad = ylim_top * 0.018
+                ax.text(
+                    cx,
+                    val + pad,
+                    fmt_fn(val),
+                    ha="center",
+                    va="bottom",
+                    fontsize=8.6,
+                    fontweight="bold",
+                    color="#0f172a",
+                )
+
+        ax.set_title(title, pad=8)
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x)
+        ax.set_xticklabels(methods, fontsize=7.6)
+        ax.set_ylim(0, ylim_top)
+        ax.grid(True, axis="y", alpha=0.65)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.legend(
+            loc="upper left",
+            bbox_to_anchor=(0.01, 0.85),
+            fontsize=8.0,
+            title="Per-Seed Points",
+            title_fontsize=8.0,
         )
+
+    _draw_panel(
+        ax1,
+        win_rates,
+        seed_dots_win,
+        title="Success Rate (%)",
+        ylabel="Win Rate (%)",
+        ylim_top=76.0,
+        fmt_fn=lambda v: f"{v:.1f}%" if v >= 35.0 else f"{v:.0f}%",
+        is_win_panel=True,
+    )
+    _draw_panel(
+        ax2,
+        mean_returns,
+        seed_dots_ret,
+        title="Mean Episode Return",
+        ylabel="Mean Return",
+        ylim_top=0.54,
+        fmt_fn=lambda v: f"{v:.3f}",
+        is_win_panel=False,
+    )
 
     fig.suptitle(
-        "MiniGrid-FourRooms-v0 (Full-7 Actions): Method Comparison (seed=0)",
-        fontsize=13,
+        "MiniGrid-FourRooms-v0 (Full-7 Actions): Full Progression from Frozen Baseline to Exp 4b",
+        fontsize=13.2,
         fontweight="bold",
         y=0.98,
     )
     fig.text(
         0.5,
         0.012,
-        "Clean evals (random_action_fraction=0.0) on seeds 0..99 (seeds 0..49 for Exp 3 CEM). "
-        "*Dreamer 95.2k Best is greedy eval of peak checkpoint. Single seed (seed=0).",
+        "Left of divider: clean seed=0 evals (N=100, seeds 0..99; N=50 for Exp 3 CEM). "
+        "Right of divider: unseen held-out N=200 (seeds 100..299, greedy); bars show cross-seed mean with per-seed dots (Base: seeds 0,1; Exp 4b: seeds 0,1,2).\n"
+        "*Exp 4b V_task-Gate (55.5%, return 0.395) is a single-seed (seed=0) $0.00 diagnostic on dreamer_latest.pt (McNemar p=0.0001 vs 41.0% standalone; best.pt fragility noted in results.md).",
         ha="center",
-        fontsize=8.3,
+        va="bottom",
+        fontsize=8.0,
         color="#475569",
+        linespacing=1.3,
     )
-    fig.tight_layout(rect=(0, 0.04, 1, 0.94))
+    fig.tight_layout(rect=(0, 0.065, 1, 0.94))
 
     out_path = PLOTS_DIR / "dreamer_method_comparison.png"
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    return out_path
+
+
+def _load_binned_train_metric(
+    metrics_path: Path, key: str, min_update: int = 750, bin_size: int = 250
+) -> tuple[list[float], list[float]]:
+    rows = _load_jsonl(metrics_path)
+    pts = [
+        (float(r["env_steps"]) / 1000.0, float(r[key]))
+        for r in rows
+        if int(r.get("update", 0)) >= min_update and r.get(key) is not None
+    ]
+    if not pts:
+        return [], []
+    # Anchor exact starting point at first online eval (update=750, 20.0k)
+    xs: list[float] = [pts[0][0]]
+    ys: list[float] = [pts[0][1]]
+    for i in range(1, len(pts), bin_size):
+        chunk = pts[i : i + bin_size]
+        if not chunk:
+            continue
+        xs.append(chunk[-1][0])
+        ys.append(float(np.mean([v for _, v in chunk])))
+    return xs, ys
+
+
+def generate_exp4_vs_exp4b_diagnosis() -> Path:
+    exp4_x, exp4_v = _load_binned_train_metric(
+        EXP4_METRICS_DIR / "train_metrics.jsonl", "critic_value_mean", min_update=750, bin_size=250
+    )
+    exp4b_tx, exp4b_tv = _load_binned_train_metric(
+        EXP4B_METRICS_DIR / "train_metrics.jsonl", "critic_value_mean", min_update=750, bin_size=250
+    )
+    exp4b_ex, exp4b_ev = _load_binned_train_metric(
+        EXP4B_METRICS_DIR / "train_metrics.jsonl",
+        "explorer_critic_value_mean",
+        min_update=750,
+        bin_size=125,
+    )
+
+    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(15.4, 5.8))
+
+    # --- Left Panel: Imagined Critic Value V Trajectory (20k -> 100k, seed=0) ---
+    ax_l.axhspan(1.0, 3.45, color="#fee2e2", alpha=0.45, zorder=0)
+    ax_l.axhline(
+        1.0,
+        color="#b91c1c",
+        linestyle="--",
+        linewidth=1.6,
+        zorder=2,
+        label="Extrinsic Termination Ceiling (R_max = 1.0)",
+    )
+
+    ax_l.plot(
+        exp4_x,
+        exp4_v,
+        color="#dc2626",
+        linewidth=2.4,
+        label="Exp 4 Coupled Critic V (wireheaded → 0% final)",
+        zorder=4,
+    )
+    ax_l.plot(
+        exp4b_ex,
+        exp4b_ev,
+        color="#7c3aed",
+        linestyle="-.",
+        linewidth=2.0,
+        alpha=0.9,
+        label="Exp 4b Explorer Critic V (quarantined: 2.26–2.71)",
+        zorder=3,
+    )
+    ax_l.plot(
+        exp4b_tx,
+        exp4b_tv,
+        color="#059669",
+        linewidth=2.5,
+        label="Exp 4b Task Critic V (pure extrinsic: 0.44 → 0.79)",
+        zorder=5,
+    )
+
+    # Clear non-overlapping callouts
+    ax_l.text(
+        98.8,
+        1.07,
+        "Wireheading Zone (V > 1.0): goal termination destroys future intrinsic return",
+        ha="right",
+        va="bottom",
+        fontsize=7.9,
+        fontweight="bold",
+        color="#991b1b",
+    )
+    ax_l.annotate(
+        "Exp 4 V inflates to 2.20 (> 1.0)\n→ 0.0% wins, 0.0% succ|gvis",
+        xy=(40.4, 2.20),
+        xytext=(42.5, 1.48),
+        fontsize=8.3,
+        fontweight="bold",
+        color="#991b1b",
+        arrowprops={"arrowstyle": "->", "color": "#b91c1c", "lw": 1.15},
+        bbox={"boxstyle": "round,pad=0.28", "fc": "#fef2f2", "ec": "#fca5a5", "lw": 0.9},
+        zorder=6,
+    )
+    ax_l.annotate(
+        "Exp 4b Task V strictly < 1.0\n(max 0.86, final 0.79) → zero wireheading",
+        xy=(82.0, 0.78),
+        xytext=(44.0, 0.25),
+        fontsize=8.3,
+        fontweight="bold",
+        color="#065f46",
+        arrowprops={"arrowstyle": "->", "color": "#059669", "lw": 1.15},
+        bbox={"boxstyle": "round,pad=0.28", "fc": "#ecfdf5", "ec": "#6ee7b7", "lw": 0.9},
+        zorder=6,
+    )
+
+    ax_l.set_title("A. Imagined Critic Value V Trajectory (20k → 100k, seed=0)", pad=8)
+    ax_l.set_xlabel("Environment Steps (thousands)")
+    ax_l.set_ylabel("Imagined Critic Value Mean (V)")
+    ax_l.set_xlim(18.5, 102.0)
+    ax_l.set_ylim(0.0, 3.45)
+    ax_l.grid(True, alpha=0.6)
+    ax_l.spines["top"].set_visible(False)
+    ax_l.spines["right"].set_visible(False)
+    ax_l.legend(loc="upper left", fontsize=7.9)
+
+    # --- Right Panel: Multi-Seed Held-Out N=200 (Baseline n=2 vs Exp 4b n=3) ---
+    groups = [
+        ("latest_greedy", "Latest\nGreedy"),
+        ("latest_stoch", "Latest\nStoch"),
+        ("best_greedy", "Best\nGreedy"),
+        ("best_stoch", "Best\nStoch"),
+    ]
+    base_means = [float(np.mean(HELDOUT_N200_WIN_RATES[k]["baseline"])) for k, _ in groups]
+    exp4b_means = [float(np.mean(HELDOUT_N200_WIN_RATES[k]["exp4b"])) for k, _ in groups]
+
+    gx = np.arange(len(groups))
+    width = 0.35
+
+    bars_b = ax_r.bar(
+        gx - width / 2,
+        base_means,
+        width=width,
+        color="#64748b",
+        edgecolor="#1e293b",
+        linewidth=0.6,
+        label="Baseline Mean (2 seeds: 0, 1)",
+        zorder=2,
+    )
+    bars_e = ax_r.bar(
+        gx + width / 2,
+        exp4b_means,
+        width=width,
+        color="#2563eb",
+        edgecolor="#1e293b",
+        linewidth=0.6,
+        label="Exp 4b Mean (3 seeds: 0, 1, 2)",
+        zorder=2,
+    )
+
+    seed_styles = {
+        0: ("o", "#0f172a", "Seed 0"),
+        1: ("D", "#facc15", "Seed 1"),
+        2: ("^", "#f43f5e", "Seed 2"),
+    }
+    seen_seed_labels: set[str] = set()
+    for i, (key, _) in enumerate(groups):
+        b_vals = HELDOUT_N200_WIN_RATES[key]["baseline"]
+        e_vals = HELDOUT_N200_WIN_RATES[key]["exp4b"]
+
+        for s_idx, (val, dx) in enumerate(zip(b_vals, [-0.07, 0.07])):
+            marker, mcolor, mlabel = seed_styles[s_idx]
+            ax_r.scatter(
+                [gx[i] - width / 2 + dx],
+                [val],
+                marker=marker,
+                s=52,
+                color=mcolor,
+                edgecolor="#0f172a",
+                linewidth=0.85,
+                zorder=5,
+                label=mlabel if mlabel not in seen_seed_labels else None,
+            )
+            seen_seed_labels.add(mlabel)
+
+        for s_idx, (val, dx) in enumerate(zip(e_vals, [-0.09, 0.0, 0.09])):
+            marker, mcolor, mlabel = seed_styles[s_idx]
+            ax_r.scatter(
+                [gx[i] + width / 2 + dx],
+                [val],
+                marker=marker,
+                s=52,
+                color=mcolor,
+                edgecolor="#0f172a",
+                linewidth=0.85,
+                zorder=5,
+                label=mlabel if mlabel not in seen_seed_labels else None,
+            )
+            seen_seed_labels.add(mlabel)
+
+        # Bar mean labels cleanly inside lower-middle of bars (y=16, well below lowest dot 29.0%)
+        ax_r.text(
+            bars_b[i].get_x() + bars_b[i].get_width() / 2.0,
+            16.0,
+            f"mean\n{base_means[i]:.1f}%",
+            ha="center",
+            va="center",
+            fontsize=8.0,
+            fontweight="bold",
+            color="#ffffff",
+            linespacing=1.15,
+            zorder=4,
+        )
+        ax_r.text(
+            bars_e[i].get_x() + bars_e[i].get_width() / 2.0,
+            16.0,
+            f"mean\n{exp4b_means[i]:.1f}%",
+            ha="center",
+            va="center",
+            fontsize=8.0,
+            fontweight="bold",
+            color="#ffffff",
+            linespacing=1.15,
+            zorder=4,
+        )
+
+        # Delta badge cleanly above the tallest scatter point in each group
+        group_max = max(max(b_vals), max(e_vals))
+        delta_pp = exp4b_means[i] - base_means[i]
+        ax_r.text(
+            gx[i],
+            group_max + 3.2,
+            f"+{delta_pp:.1f} pp",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+            color="#1d4ed8",
+            bbox={"boxstyle": "round,pad=0.22", "fc": "#eff6ff", "ec": "#93c5fd", "lw": 0.8},
+            zorder=6,
+        )
+
+    # Explicit callout for peak seed (exp4b_seed1 = 64.0%)
+    ax_r.annotate(
+        "exp4b_seed1: 64.0%",
+        xy=(2 + width / 2, 64.0),
+        xytext=(2.58, 72.5),
+        fontsize=8.0,
+        fontweight="bold",
+        color="#0f172a",
+        arrowprops={"arrowstyle": "->", "color": "#334155", "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#fef9c3", "ec": "#eab308", "lw": 0.8},
+        zorder=6,
+    )
+
+    ax_r.set_title("B. Multi-Seed Held-Out N=200 (seeds 100..299): Baseline vs. Exp 4b", pad=8)
+    ax_r.set_ylabel("Held-Out Success Rate (%)")
+    ax_r.set_xticks(gx)
+    ax_r.set_xticklabels([lbl for _, lbl in groups], fontsize=9.2)
+    ax_r.set_ylim(0, 84)
+    ax_r.grid(True, axis="y", alpha=0.6)
+    ax_r.spines["top"].set_visible(False)
+    ax_r.spines["right"].set_visible(False)
+    ax_r.legend(loc="upper left", fontsize=7.9, ncol=2)
+
+    fig.suptitle(
+        "Exp 4 Wireheading Diagnosis & Exp 4b Decoupled Dual-Actor Multi-Seed Confirmation",
+        fontsize=13.2,
+        fontweight="bold",
+        y=0.98,
+    )
+    fig.text(
+        0.5,
+        0.012,
+        "Left: 250-update binned imagined critic V from train_metrics.jsonl (seed=0). "
+        "Right: standalone task_actor_critic on unseen held-out N=200 (seeds 100..299).\n"
+        "Baseline has n=2 (seeds 0, 1; seed 2 pending) vs. Exp 4b n=3 (seeds 0, 1, 2); "
+        "matched-seed deltas favor Exp 4b 2/2 on all 4 metrics.",
+        ha="center",
+        va="bottom",
+        fontsize=8.0,
+        color="#475569",
+        linespacing=1.3,
+    )
+    fig.tight_layout(rect=(0, 0.065, 1, 0.94))
+
+    out_path = PLOTS_DIR / "dreamer_exp4_vs_exp4b_diagnosis.png"
     fig.savefig(out_path, dpi=160)
     plt.close(fig)
     return out_path
@@ -430,6 +908,7 @@ def main() -> None:
     generated = [
         generate_learning_curve(),
         generate_method_comparison(),
+        generate_exp4_vs_exp4b_diagnosis(),
         generate_reconstruction_examples(),
     ]
     for path in generated:
