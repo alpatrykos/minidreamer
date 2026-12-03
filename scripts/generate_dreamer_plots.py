@@ -323,7 +323,7 @@ def generate_reconstruction_examples() -> Path:
     ]
 
     fig = plt.figure(figsize=(13.6, 5.8))
-    outer = fig.add_gridspec(1, 2, wspace=0.10, left=0.11, right=0.985, top=0.83, bottom=0.08)
+    outer = fig.add_gridspec(1, 2, wspace=0.10, left=0.11, right=0.985, top=0.835, bottom=0.105)
 
     for panel_idx, ep in enumerate(episodes):
         inner = outer[panel_idx].subgridspec(4, 5, wspace=0.06, hspace=0.16)
@@ -409,11 +409,12 @@ def generate_reconstruction_examples() -> Path:
     )
     fig.text(
         0.5,
-        0.018,
-        "Frozen baseline washes out the green goal tile to gray (green excess ~0.001) and predicts ~0 reward/done. "
-        "Exp 3 (chroma-weighted recon + positive oversampling + terminated done) preserves the goal through 5 blind open-loop steps.",
+        0.014,
+        "Frozen baseline paints the green goal gray (green excess ~0.001, r~0.001).\n"
+        "Exp 3 posterior reconstructions recover the goal & r/done (d=1.00), while 5-step blind open-loop dreams retain the green cue but still drift on exact terminal entry.",
         ha="center",
-        fontsize=8.2,
+        va="bottom",
+        fontsize=8.1,
         color="#475569",
     )
 

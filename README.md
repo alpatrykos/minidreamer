@@ -37,7 +37,7 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 | **Online MiniDreamer `100k` Latest (Stoch / Greedy)** | **`100,085`** | **`100`** | **`30.0%` / `28.0%`** | **`0.221` / `0.217`** | **`113.4` / `102.3`** *(CUDA)* |
 | *Online MiniDreamer `95.2k` Best (Greedy)* | *`95,228`* | *`100`* | ***`35.0%`*** | ***`0.247`*** | *`~102`* |
 
-Online MiniDreamer (`100k` on RTX 4090, `62.4 min`, `$0.93` GPU cost) more than doubles both `100k` PPO (`14%`) and Exp 3 CEM (`14%`), achieves `7.5×` the frozen world-model baseline (`4%`), and runs `~100×` faster per episode than CEM.
+Online MiniDreamer (`100k` on RTX 4090, `62.4 min`, `$0.93` GPU cost) more than doubles both `100k` PPO (`14%`) and Exp 3 CEM (`14%`), achieves `7.5×` the frozen world-model baseline (`4%`), and runs `20–27×` faster per episode than CEM on the same MPS hardware (`432–584 ms/ep` vs. `11,850 ms/ep`), and `~102–113 ms/ep` on RTX 4090 CUDA.
 
 ![Online MiniDreamer FourRooms Learning Curve](plots/dreamer_fourrooms_learning_curve.png)
 

@@ -17,8 +17,8 @@
 | *Online MiniDreamer `95.2k` Best (`dreamer_best.pt`, Greedy)* | *`95,228`* | *`100` (`0..99`)* | ***`35.0%` (`35/100`)*** | ***`0.247`*** | *`57.0%` (`57/100`)* | ***`61.4%` (`35/57`)*** | *`~102`* |
 | *Online MiniDreamer `95.2k` Best (`dreamer_best.pt`, Stoch)* | *`95,228`* | *`100` (`0..99`)* | *`29.0%` (`29/100`)* | *`0.205`* | *`57.0%` (`57/100`)* | *`50.9%` (`29/57`)* | *`~113`* |
 
-- Online MiniDreamer (`100k` latest) **more than doubles** both `100k` PPO (`14%`) and Exp 3 CEM (`14%`), achieves **7.5×** the Frozen Baseline (`4%`), and **10×** Random (`3%`), while cutting per-episode control latency by **~100×** (`~102–113 ms/ep` vs. `11,850 ms/ep` for CEM).
-- On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20.3×–21.1× faster** than CEM (`560–584 ms/ep` total vs. `11,850 ms/ep`).
+- Online MiniDreamer (`100k` latest) **more than doubles** both `100k` PPO (`14%`) and Exp 3 CEM (`14%`), achieves **7.5×** the Frozen Baseline (`4%`), and **10×** Random (`3%`).
+- On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20–27× faster** per episode than CEM (`432–584 ms/ep` total vs. `11,850 ms/ep`), and **`~102–113 ms/ep`** on RTX 4090 CUDA.
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
 
@@ -32,13 +32,13 @@ All offline ablations were trained strictly read-only on the frozen baseline rep
 
 | Experiment & Key Intervention | Updates | `recon_mse` | Open-Loop `h1/h5/h10` MSE | `active_stoch_dims` (`raw_kl`) | `decoder_green_excess` *(true `0.6435`)* | `zero_r` Mean *(test)* | `pos_r` Mean *(true `0.6805`)* | `term` Recall `@0.5` | `k=1` Near-Goal Oracle |
 |:---|---:|---:|:---|---:|---:|---:|---:|---:|---:|
-| Frozen Baseline (`beta_recon=1.0`, online) | `10,000` | `0.00991` | — | `1` (`0.889`) | `0.00145` | — | `0.00077` | `0.00` | `0/6` |
+| Frozen Baseline (`beta_recon=1.0`, online) | `99,017`\* | `0.00991` | `0.0132 / 0.0214 / 0.0269` | `1` (`0.889`) | `0.00145` | `+0.00203` | `0.00077` | `0.00` | `0/6` |
 | **Exp 1** (`beta_recon=100.0`) | `10,000` | `0.00099` | `0.0019 / 0.0047 / 0.0080` | `3` (`0.734`) | `0.00089` | `-0.00038` | `-0.00012` | `0.00` | `1/6` |
 | **Exp 1b** (`beta_recon=6144.0`, pixel-sum) | `3,000` | `0.00059` | `0.0103 / 0.0317 / 0.0408` | `4` (`2.460`) | `0.00041` | `+0.00181` | `0.00583` | `0.00` | `4/6` *(noise)* |
 | **Exp 2** (`chroma=50`, `pos_frac=0.25`, `done=term`, `done_pos=20`, `beta_rew=50`, `rew_pos=10`) | `3,000` | `0.00433` | `0.0080 / 0.0170 / 0.0226` | `3` (`0.913`) | **`0.5136`** | `+0.00267` *(`+0.0127` live med)* | **`0.5680`** | **`1.00`** | **`6/6`** *(all r1)* |
 | **Exp 3** (Exp 2 + `reward_pos_weight=1.0` unbiased) | `5,000` | `0.00252` | `0.0042 / 0.0097 / 0.0143` | **`4`** (`0.790`) | **`0.5200`** | **`+0.00054`** *(`+0.0057` live med)* | **`0.5103`** | **`1.00`** | **`6/6`** *(all r1)* |
 
-*(Copy-last-frame persistence baseline on `test`: `h1 = 0.0222`, `h5 = 0.0424`, `h10 = 0.0480`. Exp 3 beats persistence by `5.3× / 4.4× / 3.4×` while preserving the green goal tile.)*
+*(Copy-last-frame persistence baseline on `test`: `h1 = 0.0222`, `h5 = 0.0424`, `h10 = 0.0480`. Exp 3 beats persistence by `5.3× / 4.4× / 3.4×` while preserving the green goal tile. \*Frozen Baseline checkpoint metadata recorded `10,000` updates for the resumed segment only due to the pre-fix resume counter bug; true cumulative updates from `train.log` + `resume_train.log` = `89,017 + 10,000 = 99,017`.)*
 
 ### Root-Cause Findings Along the Chain
 
@@ -137,7 +137,7 @@ Config: `configs/dreamer/fourrooms_dreamer.yaml` (`binary_reward_target: true`, 
 
 The original PlaNet-style world-model baseline completed on `2026-04-21` on Apple Silicon (`mps`) and remains frozen as the reference artifact under `artifacts/world_model/` (`configs/fourrooms_world_model.yaml`).
 
-- **Training Setup:** `device=mps`, target `100,000` env steps, realized `100,004` env steps, `10,000` gradient updates.
+- **Training Setup:** `device=mps`, target `100,000` env steps, realized `100,004` env steps, `99,017` cumulative gradient updates (`89,017` pre-resume + `10,000` resumed; checkpoint metadata recorded `10,000` due to the resume counter bug).
 - **Frozen Replay (`artifacts/world_model/replay/`):** `1,022` episodes, `42` success episodes, `819 / 116 / 87` train/val/test split.
 - **Completed PPO Baseline (`artifacts/ppo/metrics/run_summary.json`, `100,000` env steps, `100` eval eps):**
   - Success rate: `0.14` (`14/100`), mean return: `0.1336`, median return: `0.0`, return std: `0.3313`, mean episode length: `86.71`.
