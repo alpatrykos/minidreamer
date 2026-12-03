@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -922,6 +923,8 @@ def run_offline_actor_critic_training(
         "final_train": train_logs[-1] if train_logs else {},
         "final_eval": eval_logs[-1] if eval_logs else {},
     }
+    if "seed" in config:
+        summary["seed"] = seed
     write_json(run_dirs["metrics"] / "run_summary.json", summary)
     return summary
 
@@ -1381,6 +1384,8 @@ def run_online_dreamer_training(
             for key, value in row.items():
                 if key.startswith("explorer_") and key not in COLLECTION_COUNTERS:
                     summary[key] = value
+    if "seed" in config:
+        summary["seed"] = seed
     write_json(run_dirs["metrics"] / "run_summary.json", summary)
     return summary
 
@@ -1390,6 +1395,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, required=True, help="Path to YAML config.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Directory for checkpoints and metrics.")
     parser.add_argument("--device", type=str, default=None, help="Override device (cuda, mps, cpu).")
+    parser.add_argument("--seed", type=int, default=None, help="Override the training seed (non-negative).")
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional existing replay buffer directory.")
     parser.add_argument(
         "--resume-checkpoint",
@@ -1432,7 +1438,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_arg_parser()
     args = parser.parse_args()
+    threads = os.environ.get("MINIDREAMER_TORCH_NUM_THREADS", "")
+    if threads:
+        if not threads.isascii() or not threads.isdecimal() or int(threads) < 1:
+            raise ValueError("MINIDREAMER_TORCH_NUM_THREADS must be a positive integer.")
+        torch.set_num_threads(int(threads))
+    if args.seed is not None and args.seed < 0:
+        raise ValueError("--seed must be non-negative.")
     config = load_config(args.config)
+    if args.seed is not None:
+        config = merge_dicts(config, {"seed": int(args.seed), "project": {"seed": int(args.seed)}})
     if args.device is not None:
         config = merge_dicts(config, {"training": {"device": args.device}})
 

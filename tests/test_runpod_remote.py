@@ -1,6 +1,8 @@
 import io
 import json
 import sys
+import socket
+import subprocess
 import tarfile
 import urllib.error
 from argparse import Namespace
@@ -9,7 +11,148 @@ from pathlib import Path
 import pytest
 
 import train_world_model
+import train_dreamer
 from minidreamer.remote import runpod
+
+
+@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("threads", [None, 2])
+def test_multi_launcher_real_parallel_bash(tmp_path, monkeypatch, failure, threads):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "config with ' quotes.yaml").touch()
+    (tmp_path / "src/train_dreamer.py").write_text('''import argparse, json, os, time
+from pathlib import Path
+p = argparse.ArgumentParser()
+p.add_argument('--config'); p.add_argument('--output-dir'); p.add_argument('--seed', type=int)
+a = p.parse_args()
+out = Path(a.output_dir)
+(out / 'started').touch()
+deadline = time.monotonic() + 5
+while len(list(out.parent.glob('*/started'))) != 2:
+    if time.monotonic() > deadline: raise SystemExit(9)
+    time.sleep(.01)
+assert all(os.environ[k] == '2' for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMEXPR_NUM_THREADS', 'MINIDREAMER_TORCH_NUM_THREADS'))
+assert os.environ['PYTHONUNBUFFERED'] == '1'
+print('progress', flush=True)
+time.sleep(.1)
+(out / 'finished').touch()
+raise SystemExit(a.seed)
+''')
+    jobs = [{"job_name": "first", "config": "config with ' quotes.yaml", "seed": 0},
+            {"job_name": "second", "config": "config with ' quotes.yaml", "seed": int(failure)}]
+    output = str(tmp_path / "output ' $(touch INJECTED)")
+    script = runpod.build_multi_job_launcher(jobs, output, train_script="src/train_dreamer.py",
+                                            threads_per_job=threads, python=sys.executable)
+    # Remote hosts use nproc; supply a deterministic CPU count on macOS too.
+    script = "nproc() { echo 4; }\n" + script
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
+    assert result.returncode == int(failure), result.stderr
+    records = json.loads((Path(output) / "multi_job_status.json").read_text())
+    assert [records[name]["exit_code"] for name in ("first", "second")] == [0, int(failure)]
+    assert all((Path(output) / name / "finished").exists() for name in records)
+    assert not (tmp_path / "INJECTED").exists()
+    assert 'trap cleanup EXIT' in script
+
+
+def test_dreamer_cli_defaults_unchanged(monkeypatch, tmp_path):
+    captured = {}
+    config = {"project": {"seed": 13}}
+    monkeypatch.delenv("MINIDREAMER_TORCH_NUM_THREADS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["train", "--config", "unused", "--output-dir", str(tmp_path)])
+    monkeypatch.setattr(train_dreamer, "load_config", lambda p: config)
+    monkeypatch.setattr(train_dreamer, "run_online_dreamer_training", lambda **kw: captured.update(kw))
+    def unexpected(*args):
+        raise AssertionError("Default thread count must remain unchanged")
+    monkeypatch.setattr(train_dreamer.torch, "set_num_threads", unexpected)
+    train_dreamer.main()
+    assert captured["config"] is config
+
+
+@pytest.mark.parametrize("mode", ["seeds", "pack"])
+def test_multi_offline_dry_run(tmp_path, monkeypatch, mode):
+    def blocked(*a, **kw):
+        raise AssertionError("Network forbidden")
+    monkeypatch.setattr(socket, "socket", blocked)
+    monkeypatch.setattr(runpod, "RunPodClient", blocked)
+    monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
+    options = ["--config", "configs/dreamer/fourrooms_dreamer.yaml", "--seeds", "0,1,2"] if mode == "seeds" else [
+        "--job", "exp4b_seed1:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:1",
+        "--job", "exp4b_seed2:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:2",
+        "--job", "baseline_seed1:configs/dreamer/fourrooms_dreamer.yaml:1"]
+    args = runpod.build_arg_parser().parse_args([
+        "--remote-config", "configs/remote/runpod_dreamer.yaml", "--output-dir", str(tmp_path),
+        "--dry-run", *options])
+    result = runpod.run_remote_training(args)
+    assert len(result["jobs"]) == 3
+    assert "cpus=$(nproc)" in result["remote_training_script"]
+    path = tmp_path / "remote_runpod_job.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(path.read_text())["jobs"] == result["jobs"]
+
+
+@pytest.mark.parametrize("threads", [None, "", "3"])
+def test_dreamer_cli_seed_and_threads(monkeypatch, tmp_path, threads):
+    captured = {}
+    monkeypatch.setattr(sys, "argv", ["train", "--config", "unused", "--output-dir", str(tmp_path), "--seed", "7"])
+    monkeypatch.setattr(train_dreamer, "load_config", lambda p: {"project": {"seed": 0}})
+    monkeypatch.setattr(train_dreamer, "run_online_dreamer_training", lambda **kw: captured.update(kw))
+    calls = []
+    monkeypatch.setattr(train_dreamer.torch, "set_num_threads", calls.append)
+    monkeypatch.delenv("MINIDREAMER_TORCH_NUM_THREADS", raising=False)
+    if threads is not None:
+        monkeypatch.setenv("MINIDREAMER_TORCH_NUM_THREADS", threads)
+    train_dreamer.main()
+    assert captured["config"]["seed"] == captured["config"]["project"]["seed"] == 7
+    assert calls == ([3] if threads else [])
+
+
+def test_dreamer_seed_persisted_real_training(monkeypatch, tmp_path):
+    config = runpod.load_config("configs/dreamer/fourrooms_dreamer.yaml")
+    config["env"]["id"] = "MiniGrid-Empty-5x5-v0"
+    config["env"]["max_steps"] = 8
+    config["collection"].update(bootstrap_env_steps=16, bootstrap_success_threshold=0,
+        bootstrap_env_step_cap=16, total_env_steps=16, initial_wm_warmup_updates=0, initial_joint_updates=0)
+    config["evaluation"].update(episodes=1, final_episodes=1)
+    config["training"]["device"] = "cpu"
+    monkeypatch.setattr(train_dreamer, "load_config", lambda p: config)
+    monkeypatch.setattr(sys, "argv", ["train", "--config", "unused", "--output-dir", str(tmp_path), "--seed", "7"])
+    train_dreamer.main()
+    resolved = runpod.load_config(tmp_path / "resolved_config.yaml")
+    assert resolved["seed"] == resolved["project"]["seed"] == 7
+    assert json.loads((tmp_path / "metrics/run_summary.json").read_text())["seed"] == 7
+
+
+def test_multi_failure_downloads_and_terminates(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setenv("RUNPOD_API_KEY", "test-secret")
+    monkeypatch.setattr(runpod, "read_public_key", lambda *a, **k: "ssh-ed25519 AAAA")
+    monkeypatch.setattr(runpod, "require_private_key", lambda *a: tmp_path / "key")
+    class Client:
+        def __init__(self, **kw): pass
+        def create_pod(self, payload): return {"id": "test-pod"}
+        def delete_pod(self, pod): events.append("terminate")
+    monkeypatch.setattr(runpod, "RunPodClient", Client)
+    monkeypatch.setattr(runpod, "wait_for_ssh_target", lambda *a, **k: ({}, runpod.SshTarget("203.0.113.1", 22, "root")))
+    monkeypatch.setattr(runpod, "wait_for_ssh_ready", lambda *a, **k: None)
+    monkeypatch.setattr(runpod, "create_source_archive", lambda *a: {})
+    monkeypatch.setattr(runpod, "rsync_supports_protect_args", lambda: False)
+    def command(cmd, **kw):
+        events.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(runpod, "run_command", command)
+    def fail(*a, **kw):
+        raise subprocess.CalledProcessError(1, "ssh")
+    monkeypatch.setattr(runpod, "stream_command", fail)
+    args = runpod.build_arg_parser().parse_args(["--remote-config", "configs/remote/runpod_dreamer.yaml",
+        "--config", "configs/dreamer/fourrooms_dreamer.yaml", "--seeds", "0,1", "--output-dir", str(tmp_path)])
+    with pytest.raises(subprocess.CalledProcessError):
+        runpod.run_remote_training(args)
+    assert events[-2:] == ["rsync", "terminate"]
+    manifest = json.loads((tmp_path / "remote_runpod_job.json").read_text())
+    assert manifest["status"] == "failed" and manifest["cleanup"]["terminated"]
+    assert len(manifest["jobs"]) == 2
+    assert "test-secret" not in json.dumps(manifest)
 
 
 def minimal_remote_config() -> dict:

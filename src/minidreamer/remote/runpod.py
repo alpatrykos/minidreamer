@@ -785,12 +785,157 @@ def shell_join(command: Sequence[str]) -> str:
     return " ".join(shlex.quote(part) for part in command)
 
 
+def validate_jobs(jobs: list[dict[str, Any]], repo_root: Path) -> list[dict[str, Any]]:
+    if not 1 <= len(jobs) <= 8:
+        raise ValueError("Multi-job execution requires 1 to 8 jobs.")
+    validated = []
+    names: set[str] = set()
+    for job in jobs:
+        name = job["job_name"]
+        if not isinstance(name, str) or not _RUN_NAME_PATTERN.fullmatch(name) or ".." in name:
+            raise ValueError("Invalid job name.")
+        if name in names:
+            raise ValueError("Duplicate job name.")
+        names.add(name)
+        seed = job["seed"]
+        if type(seed) is not int or seed < 0:
+            raise ValueError("Job seed must be a non-negative integer.")
+        path = Path(job["config"])
+        if ".." in path.parts:
+            raise ValueError("Job config must not contain path traversal.")
+        path = path if path.is_absolute() else repo_root / path
+        config = repo_relative_path(path, repo_root)
+        if not path.is_file():
+            raise ValueError("Job config must be an existing file inside the repository.")
+        validated.append({"job_name": name, "config": config, "seed": seed})
+    return validated
+
+
+def parse_jobs(args: argparse.Namespace, repo_root: Path) -> list[dict[str, Any]] | None:
+    specs = getattr(args, "job", None)
+    seeds = getattr(args, "seeds", None)
+    config = getattr(args, "config", None)
+    if specs is not None:
+        if seeds is not None or config is not None:
+            raise ValueError("--job is mutually exclusive with --config and --seeds.")
+        jobs = []
+        for spec in specs:
+            parts = spec.split(":")
+            if len(parts) != 3:
+                raise ValueError("--job must be name:config_path:seed.")
+            name, path, seed = parts
+            jobs.append({"job_name": name, "config": path, "seed": parse_job_seed(seed)})
+    elif seeds is not None:
+        if config is None:
+            raise ValueError("--seeds requires --config.")
+        values = [parse_job_seed(value.strip()) for value in seeds.split(",")]
+        if len(set(values)) != len(values):
+            raise ValueError("Duplicate seeds are not allowed.")
+        jobs = [{"job_name": f"seed_{seed}", "config": config, "seed": seed} for seed in values]
+    else:
+        if config is None:
+            raise ValueError("--config or --job is required.")
+        return None
+    return validate_jobs(jobs, repo_root)
+
+
+def parse_job_seed(value: str) -> int:
+    if not value.isascii() or not value.isdecimal():
+        raise ValueError("Job seed must be a non-negative integer.")
+    return int(value)
+
+
+def validate_threads_per_job(value: int | None) -> None:
+    if value is not None and (type(value) is not int or not 1 <= value <= 32):
+        raise ValueError("--threads-per-job must be an integer from 1 to 32.")
+
+
+def build_multi_job_launcher(
+    jobs: list[dict[str, Any]], output_dir: str, *,
+    train_script: str, threads_per_job: int | None = None,
+    python: str = "python", extra_args: Sequence[str] = (),
+) -> str:
+    """Standalone bash orchestration, also executable against CPU stubs in tests."""
+    validate_train_script(train_script)
+    if train_script != "src/train_dreamer.py":
+        raise ValueError("Multi-job --seed requires src/train_dreamer.py.")
+    jobs = validate_jobs(jobs, Path.cwd())
+    validate_threads_per_job(threads_per_job)
+    # Prevent extra arguments from overriding isolation or seed ownership.
+    if any(arg.split("=", 1)[0] in {"--config", "--output-dir", "--seed"} for arg in extra_args):
+        raise ValueError("Multi-job extra_args cannot override config, output-dir, or seed.")
+    records = [{**job, "output_dir": str(PurePosixPath(output_dir) / job["job_name"])} for job in jobs]
+    count = len(jobs)
+    lines = ["set -euo pipefail"]
+    if threads_per_job is None:
+        lines += ["cpus=$(nproc)", f"threads=$((cpus / {count}))",
+                  "(( threads >= 1 )) || threads=1", "(( threads <= 4 )) || threads=4"]
+    else:
+        lines.append(f"threads={shlex.quote(str(threads_per_job))}")
+    lines.append("export PYTHONUNBUFFERED=1")
+    for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                     "NUMEXPR_NUM_THREADS", "MINIDREAMER_TORCH_NUM_THREADS"):
+        lines.append(f'export {variable}="$threads"')
+    lines += ["pids=()", "heartbeat_pid=", "cleanup() {",
+              '  if [ -n "$heartbeat_pid" ]; then',
+              '    kill "$heartbeat_pid" 2>/dev/null || true',
+              '    wait "$heartbeat_pid" 2>/dev/null || true', "  fi", "}",
+              "trap cleanup EXIT", "trap 'exit 130' INT", "trap 'exit 143' TERM"]
+    for job in records:
+        directory = job["output_dir"]
+        command = shell_join([python, train_script, "--config", job["config"],
+                              "--output-dir", directory, "--seed", str(job["seed"]), *extra_args])
+        lines += [shell_join(["mkdir", "-p", directory]),
+                  f"{command} > {shlex.quote(directory + '/train.log')} 2>&1 &", 'pids+=("$!")']
+    # A single Python heartbeat process avoids orphaned sleep children holding SSH stdout open.
+    heartbeat = '''import json, os, sys, time
+from collections import deque
+jobs = json.loads(sys.argv[1])
+pids = [int(p) for p in sys.argv[2:]]
+while True:
+    active = 0
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+            active += 1
+        except ProcessLookupError:
+            pass
+    print(f"Active jobs: {active}/{len(jobs)}", flush=True)
+    for job in jobs:
+        try:
+            with open(job['output_dir'] + '/train.log') as log:
+                last = deque((line.strip() for line in log if line.strip()), maxlen=1)
+            print(job['job_name'] + ': ' + (last[0] if last else '(waiting)'), flush=True)
+        except OSError:
+            pass
+    time.sleep(60)
+'''
+    lines += [shell_join([python, "-u", "-c", heartbeat, json.dumps(records)]) + ' "${pids[@]}" &',
+              "heartbeat_pid=$!", "codes=()", "failed=0", 'for pid in "${pids[@]}"; do',
+              '  if wait "$pid"; then code=0; else code=$?; fi',
+              '  codes+=("$code")', '  if [ "$code" -ne 0 ]; then failed=1; fi', "done",
+              "cleanup", "heartbeat_pid="]
+    status_writer = '''import json, sys
+jobs = json.loads(sys.argv[1])
+for job, code in zip(jobs, sys.argv[3:], strict=True):
+    job['exit_code'] = int(code)
+with open(sys.argv[2], 'w') as stream:
+    json.dump({job['job_name']: job for job in jobs}, stream, indent=2)
+'''
+    lines += [shell_join([python, "-c", status_writer, json.dumps(records),
+                          str(PurePosixPath(output_dir) / "multi_job_status.json")]) + ' "${codes[@]}"',
+              'exit "$failed"']
+    return "\n".join(lines)
+
+
 def build_remote_training_script(
     remote_config: dict[str, Any],
     *,
     config_path: str,
     run_name: str,
     train_script: str | None = None,
+    jobs: list[dict[str, Any]] | None = None,
+    threads_per_job: int | None = None,
 ) -> str:
     remote_cfg = require_mapping(remote_config.get("remote", {}), "remote")
     resolved_script = resolve_train_script(remote_config, train_script)
@@ -810,6 +955,10 @@ def build_remote_training_script(
             "cuda",
         ]
     )
+    launcher = None if jobs is None else build_multi_job_launcher(
+        jobs, paths["output_dir"], train_script=resolved_script,
+        threads_per_job=threads_per_job, extra_args=["--device", "cuda"],
+    )
     return "\n".join(
         [
             "set -euo pipefail",
@@ -828,7 +977,7 @@ def build_remote_training_script(
             "print({'cuda': True, 'device_count': torch.cuda.device_count(), 'device': torch.cuda.get_device_name(0)})",
             "PY",
             "export PYTHONUNBUFFERED=1",
-            f"{training_command} 2>&1 | tee {shlex.quote(paths['output_dir'])}/logs/remote_train.log",
+            launcher if launcher is not None else f"{training_command} 2>&1 | tee {shlex.quote(paths['output_dir'])}/logs/remote_train.log",
         ]
     )
 
@@ -1050,13 +1199,20 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
     local_output_dir = Path(args.output_dir)
     public_key = read_public_key(ssh_cfg.get("public_key_path", "~/.ssh/id_ed25519.pub"), required=not args.dry_run)
     payload = build_pod_payload(remote_config, public_key, run_name)
-    config_rel = repo_relative_path(args.config, repo_root)
+    jobs = parse_jobs(args, repo_root)
+    threads_per_job = getattr(args, "threads_per_job", None)
+    validate_threads_per_job(threads_per_job)
+    if jobs is None and threads_per_job is not None:
+        raise ValueError("--threads-per-job requires --job or --seeds.")
+    config_rel = jobs[0]["config"] if jobs else repo_relative_path(args.config, repo_root)
     train_script = resolve_train_script(remote_config, getattr(args, "train_script", None))
     remote_script = build_remote_training_script(
         remote_config,
         config_path=config_rel,
         run_name=run_name,
         train_script=train_script,
+        jobs=jobs,
+        threads_per_job=threads_per_job,
     )
 
     if args.dry_run:
@@ -1065,6 +1221,9 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
             "train_script": train_script,
             "remote_training_script": remote_script,
         }
+        if jobs is not None:
+            dry_run_summary.update(jobs=jobs, threads_per_job=threads_per_job)
+            write_job_manifest(local_output_dir, {"dry_run": True, **dry_run_summary})
         print(json.dumps(dry_run_summary, indent=2, sort_keys=True))
         return {"dry_run": True, **dry_run_summary}
 
@@ -1103,6 +1262,8 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
     }
 
     client = RunPodClient(api_key=api_key, api_base=api_base)
+    if jobs is not None:
+        manifest.update(jobs=jobs, threads_per_job=threads_per_job)
     pod_id: str | None = None
     target: SshTarget | None = None
     interrupted = False
@@ -1284,7 +1445,11 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train MiniDreamer on a RunPod GPU Pod.")
     parser.add_argument("--remote-config", type=Path, required=True, help="RunPod remote training config.")
-    parser.add_argument("--config", type=Path, required=True, help="Training config from this repository.")
+    parser.add_argument("--config", type=Path, default=None, help="Training config from this repository.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--seeds", help="Comma-separated non-negative seeds for --config.")
+    modes.add_argument("--job", action="append", help="Repeatable name:config_path:seed job.")
+    parser.add_argument("--threads-per-job", type=int, default=None)
     parser.add_argument("--output-dir", type=Path, required=True, help="Local artifact directory to download into.")
     parser.add_argument("--run-name", type=str, default=None, help="Optional stable name for the remote run.")
     parser.add_argument(

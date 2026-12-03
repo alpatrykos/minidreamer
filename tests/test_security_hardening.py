@@ -21,6 +21,7 @@ import torch
 import yaml
 
 import train_world_model
+import train_dreamer
 import train_world_model_offline
 from minidreamer.config import load_config, save_config
 from minidreamer.data.replay_buffer import ReplayBuffer
@@ -1108,3 +1109,65 @@ def test_train_script_allowlist_accepts_only_approved_scripts():
     assert runpod.ALLOWED_TRAIN_SCRIPTS == frozenset({"src/train_world_model.py", "src/train_dreamer.py"})
     assert runpod.validate_train_script("src/train_world_model.py") == "src/train_world_model.py"
     assert runpod.validate_train_script("src/train_dreamer.py") == "src/train_dreamer.py"
+
+
+@pytest.mark.parametrize("name", ["..", "a..b", "../a", "a/b", "a b", "; rm -rf /", "$(id)", "`id`", "a" * 65])
+def test_multi_rejects_unsafe_names(name):
+    with pytest.raises(ValueError):
+        runpod.validate_jobs([{"job_name": name, "config": "configs/dreamer/fourrooms_dreamer.yaml", "seed": 0}], REPO_ROOT)
+
+
+@pytest.mark.parametrize("seeds", ["", "0,", "0,0", "-1", "1.5", "true", "$(id)", "`id`", "0,1,2,3,4,5,6,7,8"])
+def test_multi_rejects_invalid_seed_lists(seeds):
+    with pytest.raises(ValueError):
+        runpod.parse_jobs(Namespace(config="configs/dreamer/fourrooms_dreamer.yaml", seeds=seeds), REPO_ROOT)
+
+
+@pytest.mark.parametrize("seed", [-1, True, 1.5, "1"])
+def test_multi_rejects_non_integer_seed(seed):
+    with pytest.raises(ValueError):
+        runpod.validate_jobs([{"job_name": "ok", "config": "configs/dreamer/fourrooms_dreamer.yaml", "seed": seed}], REPO_ROOT)
+
+
+@pytest.mark.parametrize("path", ["../outside.yaml", "/etc/passwd", "configs", "missing.yaml", "; rm -rf /", "$(id)", "`id`"])
+def test_multi_rejects_invalid_config(path):
+    with pytest.raises(ValueError):
+        runpod.validate_jobs([{"job_name": "ok", "config": path, "seed": 0}], REPO_ROOT)
+
+
+def test_multi_rejects_symlink_escape_duplicate_names_and_conflicting_modes(tmp_path):
+    (tmp_path / "escape").symlink_to(REPO_ROOT / "configs/dreamer/fourrooms_dreamer.yaml")
+    with pytest.raises(ValueError):
+        runpod.validate_jobs([{"job_name": "ok", "config": "escape", "seed": 0}], tmp_path)
+    spec = "ok:configs/dreamer/fourrooms_dreamer.yaml:1"
+    for args in [Namespace(job=[spec, spec]), Namespace(job=[spec], config="anything"),
+                 Namespace(job=[spec], seeds="0"), Namespace(seeds="0"), Namespace()]:
+        with pytest.raises(ValueError):
+            runpod.parse_jobs(args, REPO_ROOT)
+    jobs = [{"job_name": "ok", "config": "configs/dreamer/fourrooms_dreamer.yaml", "seed": 1}]
+    for script in ["src/train_world_model.py", "src/train_dreamer.py; id"]:
+        with pytest.raises(ValueError):
+            runpod.build_multi_job_launcher(jobs, "/tmp/out", train_script=script)
+    with pytest.raises(ValueError):
+        runpod.build_multi_job_launcher(jobs, "/tmp/out", train_script="src/train_dreamer.py", extra_args=["--seed=9"])
+
+
+@pytest.mark.parametrize("threads", [0, -1, 33, True, "2"])
+def test_multi_rejects_invalid_threads(threads):
+    with pytest.raises(ValueError):
+        runpod.validate_threads_per_job(threads)
+
+
+@pytest.mark.parametrize("threads", ["0", "-1", "abc", "1.5", " ", "$(id)"])
+def test_dreamer_rejects_invalid_threads(monkeypatch, threads):
+    monkeypatch.setenv("MINIDREAMER_TORCH_NUM_THREADS", threads)
+    monkeypatch.setattr(sys, "argv", ["train", "--config", "unused", "--output-dir", "unused"])
+    with pytest.raises(ValueError, match="positive integer"):
+        train_dreamer.main()
+
+
+def test_dreamer_rejects_negative_seed(monkeypatch):
+    monkeypatch.delenv("MINIDREAMER_TORCH_NUM_THREADS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["train", "--config", "unused", "--output-dir", "unused", "--seed", "-1"])
+    with pytest.raises(ValueError, match="non-negative"):
+        train_dreamer.main()
