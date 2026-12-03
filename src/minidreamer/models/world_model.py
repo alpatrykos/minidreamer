@@ -25,6 +25,7 @@ class WorldModelOutputs:
     reward_pred: torch.Tensor
     done_logits: torch.Tensor
     reconstructions: torch.Tensor | None
+    embeddings: torch.Tensor | None = None
 
 
 class WorldModel(nn.Module):
@@ -146,6 +147,7 @@ class WorldModel(nn.Module):
             reward_pred=reward_pred,
             done_logits=done_logits,
             reconstructions=recon_tensor,
+            embeddings=embeddings,
         )
 
     def compute_losses_from_outputs(

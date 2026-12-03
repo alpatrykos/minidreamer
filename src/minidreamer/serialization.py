@@ -10,6 +10,7 @@ import torch
 
 from minidreamer.models.actor_critic import DreamerActorCritic
 from minidreamer.models.world_model import WorldModel
+from minidreamer.models.exploration import LatentDisagreementEnsemble
 
 
 def sanitize_checkpoint_value(value: Any) -> Any:
@@ -116,6 +117,8 @@ def save_dreamer_checkpoint(
     critic_optimizer: torch.optim.Optimizer | None = None,
     metadata: dict[str, Any] | None = None,
     rng_state: dict[str, Any] | None = None,
+    explorer: LatentDisagreementEnsemble | None = None,
+    explorer_optimizer: torch.optim.Optimizer | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "model_state": world_model.state_dict(),
@@ -129,6 +132,10 @@ def save_dreamer_checkpoint(
         payload["actor_optimizer_state"] = actor_optimizer.state_dict()
     if critic_optimizer is not None:
         payload["critic_optimizer_state"] = critic_optimizer.state_dict()
+    if explorer is not None:
+        payload["explorer_state"] = explorer.state_dict()
+    if explorer_optimizer is not None:
+        payload["explorer_optimizer_state"] = explorer_optimizer.state_dict()
     if rng_state is not None:
         payload["rng_state"] = sanitize_checkpoint_value(rng_state)
     _save_payload_atomic(path, payload)
@@ -147,3 +154,15 @@ def load_dreamer_checkpoint(
     actor_critic.load_state_dict(payload["actor_critic_state"])
     return world_model, actor_critic, config, payload.get("metadata", {})
 
+
+
+def load_dreamer_explorer_from_payload(
+    payload: dict[str, Any], config: dict[str, Any], action_dim: int,
+) -> LatentDisagreementEnsemble | None:
+    """Build optional exploration state; old checkpoints start with a fresh ensemble."""
+    if not config.get("exploration", {}).get("enabled", False):
+        return None
+    explorer = LatentDisagreementEnsemble.from_config(config, action_dim)
+    if payload.get("explorer_state") is not None:
+        explorer.load_state_dict(payload["explorer_state"])
+    return explorer

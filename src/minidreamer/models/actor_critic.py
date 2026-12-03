@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -11,6 +11,9 @@ from torch.distributions import Categorical
 
 from minidreamer.models.rssm import RSSMState
 from minidreamer.models.world_model import WorldModel
+
+if TYPE_CHECKING:
+    from minidreamer.models.exploration import LatentDisagreementEnsemble
 
 
 def _build_mlp(in_dim: int, out_dim: int, hidden_dim: int, num_layers: int) -> nn.Sequential:
@@ -377,6 +380,9 @@ class DreamerActorCritic(nn.Module):
         entropy_coef: float | None = None,
         imagine_sample: bool | None = None,
         update_scale: bool | None = None,
+        explorer: LatentDisagreementEnsemble | None = None,
+        intrinsic_weight: float = 0.0,
+        update_explorer_stats: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Roll out policy in frozen world-model imagination and compute REINFORCE actor + critic losses.
 
@@ -391,6 +397,7 @@ class DreamerActorCritic(nn.Module):
         ent_coef = self.entropy_coef if entropy_coef is None else float(entropy_coef)
         sample_prior = self.imagine_sample if imagine_sample is None else bool(imagine_sample)
         should_update_scale = self.training if update_scale is None else bool(update_scale)
+        should_update_explorer = should_update_scale if update_explorer_stats is None else bool(update_explorer_stats)
 
         state = start_states.detach()
         features_list: list[torch.Tensor] = []
@@ -433,6 +440,16 @@ class DreamerActorCritic(nn.Module):
 
         with torch.no_grad():
             target_values = self.target_critic(features)  # [H+1, B]
+            extrinsic_rewards = rewards
+            intrinsic_raw = torch.zeros_like(rewards)
+            intrinsic_bonus = torch.zeros_like(rewards)
+            if explorer is not None and intrinsic_weight > 0.0:
+                intr = explorer.intrinsic_reward(
+                    features[:-1].detach(), actions.detach(), update_stats=should_update_explorer
+                )
+                intrinsic_raw = intr["raw"]
+                intrinsic_bonus = float(intrinsic_weight) * intr["normalized"]
+                rewards = extrinsic_rewards + intrinsic_bonus
             lambda_returns = compute_lambda_returns(rewards, target_values, continues, lambda_=lam)  # [H, B]
             alive_weights = compute_alive_weights(continues)  # [H, B]
             if should_update_scale:
@@ -460,6 +477,9 @@ class DreamerActorCritic(nn.Module):
             "advantages": advantages.detach(),
             "alive_weights": alive_weights.detach(),
             "rewards": rewards.detach(),
+            "extrinsic_rewards": extrinsic_rewards.detach(),
+            "intrinsic_raw": intrinsic_raw.detach(),
+            "intrinsic_bonus": intrinsic_bonus.detach(),
             "continues": continues.detach(),
             "actions": actions.detach(),
             "log_probs": log_probs.detach(),
