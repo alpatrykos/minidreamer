@@ -2,17 +2,15 @@ provider: runpod
 
 pod:
   name_prefix: minidreamer-world-model
-  image: runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu
+  image: runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04
   gpu_type: NVIDIA GeForce RTX 4090
   gpu_count: 1
-  gpu_type_priority: availability
   cloud_type: SECURE
   container_disk_gb: 50
   volume_gb: 80
   volume_mount_path: /workspace
   ports:
     - 22/tcp
-  support_public_ip: true
   min_vcpu_per_gpu: 2
   min_ram_per_gpu: 8
 

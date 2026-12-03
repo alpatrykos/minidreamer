@@ -68,13 +68,14 @@ def test_build_pod_payload_uses_runpod_gpu_and_ssh_public_key():
     payload = runpod.build_pod_payload(minimal_remote_config(), "ssh-ed25519 example", "testrun")
 
     assert payload["name"] == "test-minidreamer-testrun"
-    assert payload["computeType"] == "GPU"
-    assert payload["cloudType"] == "SECURE"
-    assert payload["imageName"] == "runpod/pytorch:test"
-    assert payload["gpuTypeIds"] == ["NVIDIA GeForce RTX 4090"]
-    assert payload["gpuCount"] == 1
+    assert payload["cloud"] == "SECURE"
+    assert payload["image"] == "runpod/pytorch:test"
+    assert payload["gpu"] == {"id": "NVIDIA GeForce RTX 4090", "count": 1}
+    assert payload["disk"] == 50
+    assert payload["mounts"] == {"persistent": {"size": 80, "path": "/workspace"}}
     assert payload["ports"] == ["22/tcp"]
-    assert payload["supportPublicIp"] is True
+    assert payload["entrypoint"] == ["bash", "-lc"]
+    assert isinstance(payload["cmd"], list) and len(payload["cmd"]) == 1
     assert payload["env"]["SSH_PUBLIC_KEY"] == "ssh-ed25519 example"
     assert payload["env"]["PUBLIC_KEY"] == "ssh-ed25519 example"
     assert "RUNPOD_API_KEY" not in json.dumps(payload)
@@ -99,11 +100,29 @@ def test_redact_for_manifest_keeps_public_key_but_removes_secrets():
 
 
 def test_parse_ssh_target_accepts_public_ip_and_port_mapping():
-    pod = {"publicIp": "203.0.113.7", "portMappings": {"22": 19122}}
+    pod_v1 = {"publicIp": "203.0.113.7", "portMappings": {"22": 19122}}
+    assert runpod.parse_ssh_target(pod_v1, "root") == runpod.SshTarget(host="203.0.113.7", port=19122, user="root")
 
-    target = runpod.parse_ssh_target(pod, "root")
+    pod_v2_starting = {
+        "status": "STARTING",
+        "ssh": {"direct": {"host": "203.0.113.8", "port": 22022, "username": "root", "command": "ssh ..."}},
+    }
+    assert runpod.parse_ssh_target(pod_v2_starting, "root") is None
 
-    assert target == runpod.SshTarget(host="203.0.113.7", port=19122, user="root")
+    pod_v2_running = {
+        "status": "RUNNING",
+        "ssh": {"direct": {"host": "203.0.113.8", "port": 22022, "username": "root", "command": "ssh ..."}},
+    }
+    assert runpod.parse_ssh_target(pod_v2_running, "root") == runpod.SshTarget(host="203.0.113.8", port=22022, user="root")
+
+    pod_v2_runtime_ports = {
+        "status": "RUNNING",
+        "ssh": {"direct": None},
+        "runtime": {"ports": [{"private": 22, "public": 23022, "type": "tcp", "ip": "203.0.113.9"}]},
+    }
+    assert runpod.parse_ssh_target(pod_v2_runtime_ports, "root") == runpod.SshTarget(
+        host="203.0.113.9", port=23022, user="root"
+    )
 
 
 def test_create_source_archive_excludes_local_artifacts(tmp_path: Path):
@@ -349,3 +368,31 @@ def test_runpod_smoke_test_config_is_bounded():
     assert config["evaluation"]["seeds"] == [0]
     assert config["evaluation"]["eval_every_env_steps"] == 1200
     assert config["comparison"]["env_steps"] == [1200]
+
+
+def test_runpod_v2_config_and_terminal_status_fail_fast():
+    remote_cfg = runpod.load_runpod_config("configs/remote/runpod_world_model.yaml")
+    payload = runpod.build_pod_payload(remote_cfg, "ssh-ed25519 AAAA", "smoke1")
+    assert runpod.RUNPOD_API_BASE == "https://api.runpod.io/v2"
+    assert payload["image"] == "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
+    assert payload["gpu"] == {
+        "id": "NVIDIA GeForce RTX 4090",
+        "count": 1,
+        "minVcpuCountPerGpu": 2,
+        "minRamPerGpu": 8,
+    }
+    assert payload["mounts"] == {"persistent": {"size": 80, "path": "/workspace"}}
+    assert payload["entrypoint"] == ["bash", "-lc"]
+
+    class FailedPodClient:
+        def get_pod(self, pod_id: str) -> dict:
+            return {"id": pod_id, "status": "ERROR"}
+
+    with pytest.raises(runpod.RunPodApiError, match="terminal status 'ERROR'"):
+        runpod.wait_for_ssh_target(
+            FailedPodClient(),  # type: ignore[arg-type]
+            "pod-err",
+            "root",
+            timeout_seconds=10,
+            poll_interval_seconds=1,
+        )

@@ -28,7 +28,8 @@ from typing import Any, Callable, Iterable, Sequence
 from minidreamer.config import load_config
 from minidreamer.utils.common import write_json
 
-RUNPOD_API_BASE = "https://rest.runpod.io/v1"
+RUNPOD_API_BASE = "https://api.runpod.io/v2"
+DEFAULT_RUNPOD_IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
 SNAPSHOT_MANIFEST_NAME = ".minidreamer_remote_snapshot.json"
 DEFAULT_BOOTSTRAP_COMMAND = (
     "apt-get update && "
@@ -47,6 +48,7 @@ DEFAULT_BOOTSTRAP_COMMAND = (
     "printf '%s\\n' \"$PUBLIC_KEY_VALUE\" > /root/.ssh/authorized_keys; "
     "chmod 600 /root/.ssh/authorized_keys; "
     "fi && "
+    "ssh-keygen -A && "
     "service ssh start && "
     "sleep infinity"
 )
@@ -319,48 +321,59 @@ def build_bootstrap_command(remote_config: dict[str, Any]) -> str:
 def build_pod_payload(remote_config: dict[str, Any], public_key: str, run_name: str) -> dict[str, Any]:
     validate_run_name(run_name)
     pod_cfg = require_mapping(remote_config.get("pod", {}), "pod")
-    env = dict(require_mapping(pod_cfg.get("env", {}), "pod.env"))
+    env = {str(k): str(v) for k, v in require_mapping(pod_cfg.get("env", {}), "pod.env").items()}
     env.setdefault("SSH_PUBLIC_KEY", public_key)
     env.setdefault("PUBLIC_KEY", public_key)
 
-    gpu_type_ids = pod_cfg.get("gpu_type_ids")
-    if gpu_type_ids is None:
-        gpu_type = pod_cfg.get("gpu_type", "NVIDIA GeForce RTX 4090")
-        gpu_type_ids = [gpu_type]
+    gpu_type = pod_cfg.get("gpu_type")
+    if not gpu_type:
+        gpu_type_ids = pod_cfg.get("gpu_type_ids")
+        if isinstance(gpu_type_ids, (list, tuple)) and gpu_type_ids:
+            gpu_type = gpu_type_ids[0]
+        else:
+            gpu_type = "NVIDIA GeForce RTX 4090"
+
+    gpu: dict[str, Any] = {
+        "id": str(gpu_type),
+        "count": int(pod_cfg.get("gpu_count", 1)),
+    }
+    if "min_vcpu_per_gpu" in pod_cfg:
+        gpu["minVcpuCountPerGpu"] = int(pod_cfg["min_vcpu_per_gpu"])
+    elif "min_vcpu_count_per_gpu" in pod_cfg:
+        gpu["minVcpuCountPerGpu"] = int(pod_cfg["min_vcpu_count_per_gpu"])
+    if "min_ram_per_gpu" in pod_cfg:
+        gpu["minRamPerGpu"] = int(pod_cfg["min_ram_per_gpu"])
+    if "allowed_cuda_versions" in pod_cfg:
+        gpu["allowedCudaVersions"] = [str(v) for v in pod_cfg["allowed_cuda_versions"]]
+    if "min_cuda_version" in pod_cfg:
+        gpu["minCudaVersion"] = str(pod_cfg["min_cuda_version"])
+
+    volume_gb = int(pod_cfg.get("volume_gb", 80))
+    volume_mount_path = validate_remote_path(
+        str(pod_cfg.get("volume_mount_path", "/workspace")),
+        name="pod.volume_mount_path",
+    )
 
     payload: dict[str, Any] = {
         "name": f"{pod_cfg.get('name_prefix', 'minidreamer')}-{run_name}",
-        "computeType": "GPU",
-        "cloudType": pod_cfg.get("cloud_type", "SECURE"),
-        "imageName": pod_cfg.get("image", "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu"),
-        "gpuTypeIds": list(gpu_type_ids),
-        "gpuCount": int(pod_cfg.get("gpu_count", 1)),
-        "gpuTypePriority": pod_cfg.get("gpu_type_priority", "availability"),
-        "containerDiskInGb": int(pod_cfg.get("container_disk_gb", 50)),
-        "volumeInGb": int(pod_cfg.get("volume_gb", 80)),
-        "volumeMountPath": pod_cfg.get("volume_mount_path", "/workspace"),
-        "ports": list(pod_cfg.get("ports", ["22/tcp"])),
-        "supportPublicIp": bool(pod_cfg.get("support_public_ip", True)),
-        "dockerStartCmd": ["bash", "-lc", build_bootstrap_command(remote_config)],
+        "cloud": str(pod_cfg.get("cloud_type", "SECURE")),
+        "image": str(pod_cfg.get("image", DEFAULT_RUNPOD_IMAGE)),
+        "gpu": gpu,
+        "disk": int(pod_cfg.get("container_disk_gb", 50)),
+        "ports": [str(p) for p in pod_cfg.get("ports", ["22/tcp"])],
+        "entrypoint": ["bash", "-lc"],
+        "cmd": [build_bootstrap_command(remote_config)],
         "env": env,
     }
-
-    optional_int_fields = {
-        "min_vcpu_per_gpu": "minVCPUPerGPU",
-        "min_ram_per_gpu": "minRAMPerGPU",
-        "min_download_mbps": "minDownloadMbps",
-        "min_upload_mbps": "minUploadMbps",
-    }
-    for config_key, payload_key in optional_int_fields.items():
-        if config_key in pod_cfg:
-            payload[payload_key] = int(pod_cfg[config_key])
-
-    if "allowed_cuda_versions" in pod_cfg:
-        payload["allowedCudaVersions"] = list(pod_cfg["allowed_cuda_versions"])
-    if "country_codes" in pod_cfg:
-        payload["countryCodes"] = list(pod_cfg["country_codes"])
+    if volume_gb > 0:
+        payload["mounts"] = {
+            "persistent": {
+                "size": volume_gb,
+                "path": volume_mount_path,
+            }
+        }
     if "data_center_ids" in pod_cfg:
-        payload["dataCenterIds"] = list(pod_cfg["data_center_ids"])
+        payload["dataCenterIds"] = [str(dc) for dc in pod_cfg["data_center_ids"]]
 
     return payload
 
@@ -382,7 +395,10 @@ class RunPodClient:
         expected_statuses: Iterable[int] = (200,),
     ) -> dict[str, Any]:
         data = None
-        headers = {"Authorization": f"Bearer {self.api_key}"}
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "User-Agent": "minidreamer-runpod/0.1",
+        }
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -411,6 +427,9 @@ class RunPodClient:
 
     def create_pod(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", "/pods", payload, expected_statuses=(200, 201))
+
+    def list_pods(self) -> dict[str, Any]:
+        return self.request("GET", "/pods", expected_statuses=(200,))
 
     def get_pod(self, pod_id: str) -> dict[str, Any]:
         validated_id = validate_pod_id(pod_id)
@@ -452,22 +471,47 @@ def extract_pod_id(response: dict[str, Any]) -> str:
     return validate_pod_id(pod_id)
 
 
+def _parse_port_int(port: Any) -> int:
+    if isinstance(port, bool):
+        raise ValueError(f"Invalid SSH port: {port!r}")
+    if isinstance(port, str):
+        if not port.isdigit():
+            raise ValueError(f"Invalid SSH port: {port!r}")
+        return int(port)
+    if isinstance(port, int):
+        return port
+    raise ValueError(f"Invalid SSH port: {port!r}")
+
+
 def parse_ssh_target(pod: dict[str, Any], user: str) -> SshTarget | None:
+    status = pod.get("status")
+    if isinstance(status, str) and status.upper() != "RUNNING":
+        return None
+
+    ssh_block = pod.get("ssh")
+    if isinstance(ssh_block, dict):
+        direct = ssh_block.get("direct")
+        if isinstance(direct, dict):
+            host = direct.get("host")
+            port = direct.get("port")
+            if host is not None and port is not None:
+                return SshTarget(host=str(host), port=_parse_port_int(port), user=user)
+
+    runtime_block = pod.get("runtime")
+    if isinstance(runtime_block, dict):
+        runtime_ports = runtime_block.get("ports")
+        if isinstance(runtime_ports, list):
+            for entry in runtime_ports:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("private") == 22 and entry.get("ip") is not None and entry.get("public") is not None:
+                    return SshTarget(host=str(entry["ip"]), port=_parse_port_int(entry["public"]), user=user)
+
     host = pod.get("publicIp")
     port_mappings = pod.get("portMappings") or {}
     port = port_mappings.get("22") or port_mappings.get(22)
     if host is not None and port is not None:
-        if isinstance(port, bool):
-            raise ValueError(f"Invalid SSH port: {port!r}")
-        if isinstance(port, str):
-            if not port.isdigit():
-                raise ValueError(f"Invalid SSH port: {port!r}")
-            port_int = int(port)
-        elif isinstance(port, int):
-            port_int = port
-        else:
-            raise ValueError(f"Invalid SSH port: {port!r}")
-        return SshTarget(host=str(host), port=port_int, user=user)
+        return SshTarget(host=str(host), port=_parse_port_int(port), user=user)
     return None
 
 
@@ -483,6 +527,11 @@ def wait_for_ssh_target(
     latest_pod: dict[str, Any] = {}
     while time.monotonic() < deadline:
         latest_pod = client.get_pod(pod_id)
+        status = latest_pod.get("status")
+        if isinstance(status, str) and status.upper() in {"ERROR", "TERMINATED", "EXITED"}:
+            raise RunPodApiError(
+                f"RunPod pod {pod_id} entered terminal status {status!r}: {redact_for_manifest(latest_pod)}"
+            )
         target = parse_ssh_target(latest_pod, user)
         if target is not None:
             return latest_pod, target
@@ -1017,6 +1066,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
         "ssh_target": None,
         "source_snapshot": None,
         "status": "starting",
+        "timings": {},
         "cleanup": {"requested": terminate_pod, "terminated": False},
     }
 
@@ -1046,6 +1096,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
         try:
             create_response = client.create_pod(payload)
             pod_id = extract_pod_id(create_response)
+            manifest["timings"]["pod_created_at"] = datetime.now(timezone.utc).isoformat()
             manifest["pod"] = {
                 "id": pod_id,
                 "create_response": redact_for_manifest(create_response, secrets=(api_key,)),
@@ -1060,6 +1111,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                 timeout_seconds=wait_timeout,
                 poll_interval_seconds=poll_interval,
             )
+            manifest["timings"]["ssh_target_ready_at"] = datetime.now(timezone.utc).isoformat()
             manifest["pod"]["latest_response"] = redact_for_manifest(pod, secrets=(api_key,))
             manifest["ssh_target"] = {"host": target.host, "port": target.port, "user": target.user}
             write_job_manifest(local_output_dir, manifest)
@@ -1073,6 +1125,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                 timeout_seconds=wait_timeout,
                 poll_interval_seconds=poll_interval,
             )
+            manifest["timings"]["ssh_ready_at"] = datetime.now(timezone.utc).isoformat()
 
             archive_path = temp_path / "source.tar.gz"
             snapshot = create_source_archive(repo_root, archive_path)
@@ -1091,6 +1144,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                 ),
                 timeout=scp_timeout,
             )
+            manifest["timings"]["snapshot_uploaded_at"] = datetime.now(timezone.utc).isoformat()
 
             print("Starting remote world-model training.")
             remote_command = "bash -lc " + shlex.quote(remote_script)
@@ -1104,6 +1158,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                 ),
                 local_log_path=local_output_dir / "logs" / "remote_launcher.log",
             )
+            manifest["timings"]["training_finished_at"] = datetime.now(timezone.utc).isoformat()
             manifest["status"] = "training_completed"
             write_job_manifest(local_output_dir, manifest)
         except (KeyboardInterrupt, RemoteTerminationRequested) as exc:
@@ -1144,6 +1199,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                             if download_result.returncode != 0:
                                 raw_err = download_result.stderr or download_result.stdout
                                 manifest["artifact_download_error"] = scrub_secrets(raw_err, secrets=(api_key,))
+                            manifest["timings"]["artifacts_downloaded_at"] = datetime.now(timezone.utc).isoformat()
                         except (KeyboardInterrupt, RemoteTerminationRequested) as download_exc:
                             interrupted = True
                             cleanup_interrupt = download_exc
@@ -1171,6 +1227,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                             base_backoff_seconds=delete_backoff_seconds,
                         )
                         manifest["cleanup"]["terminated"] = True
+                        manifest["timings"]["pod_terminated_at"] = datetime.now(timezone.utc).isoformat()
                         print(f"Terminated RunPod pod {pod_id}.")
                     except Exception as delete_exc:
                         safe_err = scrub_secrets(str(delete_exc), secrets=(api_key,))
