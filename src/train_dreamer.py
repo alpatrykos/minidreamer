@@ -20,10 +20,46 @@ from minidreamer.models.exploration import LatentDisagreementEnsemble
 from minidreamer.serialization import (
     load_checkpoint_payload,
     load_dreamer_explorer_from_payload,
+    load_dreamer_explorer_actor_critic_from_payload,
     load_world_model_checkpoint,
     save_dreamer_checkpoint,
 )
 from minidreamer.utils.common import get_device, seed_everything, write_json, write_jsonl
+
+
+def parse_exploration_config(config: dict[str, Any]) -> dict[str, Any]:
+    cfg = dict(config.get("exploration") or {})
+    for key in ("enabled", "decoupled_actor"):
+        value = cfg.get(key, False)
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be bool.")
+        cfg[key] = value
+    cfg.setdefault("collection_mode", "handoff")
+    if cfg["collection_mode"] not in ("handoff", "episode"):
+        raise ValueError("collection_mode must be handoff or episode.")
+    for key, default, minimum, integer in (
+        ("explore_episode_prob", 0.4, 0, False),
+        ("handoff_min_steps", 20, 1, True), ("handoff_max_steps", 50, 1, True),
+        ("explorer_ac_update_every", 1, 1, True),
+        ("warmup_updates", 500, 0, True), ("beta_intrinsic", 0.02, 0, False),
+        ("lr", 0.0003, 0, False), ("grad_clip_norm", 100.0, 0, False),
+    ):
+        value = cfg.get(key, default)
+        try:
+            number = float(value)
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError(f"{key} must be numeric.") from None
+        if isinstance(value, bool) or not math.isfinite(number) or number < minimum or (integer and not number.is_integer()):
+            raise ValueError(f"Invalid {key}.")
+        cfg[key] = int(number) if integer else number
+    if cfg["explore_episode_prob"] > 1 or cfg["handoff_max_steps"] < cfg["handoff_min_steps"]:
+        raise ValueError("Invalid exploration probability or handoff bounds.")
+    return cfg
+
+
+COLLECTION_COUNTERS = ("task_only_episodes", "task_only_successes", "handoff_episodes",
+                       "handoff_successes", "explorer_only_episodes", "explorer_only_successes",
+                       "explorer_env_steps")
 
 
 def _optimizer_to_device(optimizer: torch.optim.Optimizer, device: torch.device) -> None:
@@ -161,8 +197,23 @@ def collect_actor_steps(
     num_steps: int,
     random_action_fraction: float,
     rng: np.random.Generator,
+    *,
+    exploration_config: dict[str, Any] | None = None,
+    explorer_actor_critic: DreamerActorCritic | None = None,
+    explorer_updates_done: int = 0,
+    explorer_ac_updates_done: int = 0,
+    schedule_rng: np.random.Generator | None = None,
 ) -> dict[str, float | int]:
     """Collect online environment transitions using the latent DiscreteActor policy."""
+    cfg = parse_exploration_config({"exploration": exploration_config})
+    decoupled = cfg["enabled"] and cfg["decoupled_actor"]
+    active = (decoupled and explorer_actor_critic is not None
+              and explorer_updates_done >= cfg["warmup_updates"] and explorer_ac_updates_done > 0)
+    counters = dict.fromkeys(COLLECTION_COUNTERS, 0)
+    if active and schedule_rng is None:
+        raise ValueError("Active decoupled collection requires a dedicated schedule_rng.")
+    if active:
+        explorer_actor_critic.eval()
     collected_steps = 0
     episodes = 0
     success_episodes = 0
@@ -172,6 +223,13 @@ def collect_actor_steps(
     world_model.eval()
     actor_critic.eval()
     while collected_steps < num_steps:
+        kind, handoff_step = "task_only", 0
+        if active and schedule_rng.random() < cfg["explore_episode_prob"]:
+            if cfg["collection_mode"] == "handoff":
+                kind = "handoff"
+                handoff_step = int(schedule_rng.integers(cfg["handoff_min_steps"], cfg["handoff_max_steps"] + 1))
+            else:
+                kind = "explorer_only"
         obs, _ = env.reset()
         observations = [obs]
         actions: list[int] = []
@@ -185,10 +243,14 @@ def collect_actor_steps(
         with torch.no_grad():
             state = world_model.posterior_step(world_model.initial_state(1), None, obs, sample=False)
             while not (terminated or truncated):
-                if random_action_fraction > 0.0 and rng.random() < random_action_fraction:
+                use_explorer = kind == "explorer_only" or (kind == "handoff" and len(actions) < handoff_step)
+                policy = explorer_actor_critic if use_explorer else actor_critic
+                # Decoupled episodes sample the selected policy throughout, including the prefix.
+                if not decoupled and random_action_fraction > 0.0 and rng.random() < random_action_fraction:
                     action = int(rng.integers(0, env.action_space.n))
                 else:
-                    action = int(actor_critic.act(state, deterministic=False).item())
+                    action = int(policy.act(state, deterministic=False).item())
+                counters["explorer_env_steps"] += int(use_explorer)
                 obs, reward, terminated, truncated, _ = env.step(action)
                 actions.append(action)
                 rewards.append(float(reward))
@@ -210,12 +272,15 @@ def collect_actor_steps(
             done=np.asarray(done_flags, dtype=np.float32),
         )
         ep_return = float(np.sum(rewards))
+        counters[f"{kind}_episodes"] += 1
+        counters[f"{kind}_successes"] += int(bool(terminated and ep_return > 0.0))
         episodes += 1
         success_episodes += int(bool(terminated and ep_return > 0.0))
         returns.append(ep_return)
         lengths.append(len(actions))
 
     return {
+        **(counters if decoupled else {}),
         "env_steps": collected_steps,
         "episodes": episodes,
         "success_episodes": success_episodes,
@@ -374,6 +439,11 @@ def train_dreamer_updates(
     explorer: LatentDisagreementEnsemble | None = None,
     explorer_optimizer: torch.optim.Optimizer | None = None,
     explorer_updates_done: int = 0,
+    explorer_actor_critic: DreamerActorCritic | None = None,
+    explorer_actor_optimizer: torch.optim.Optimizer | None = None,
+    explorer_critic_optimizer: torch.optim.Optimizer | None = None,
+    explorer_ac_updates_done: int = 0,
+    ac_updates_done: int = 0,
 ) -> list[dict[str, float | int]]:
     """Run world-model and/or imagined actor-critic gradient updates."""
     if num_updates <= 0:
@@ -383,7 +453,11 @@ def train_dreamer_updates(
     if train_actor_critic and (actor_optimizer is None or critic_optimizer is None):
         raise ValueError("actor_optimizer and critic_optimizer are required when train_actor_critic=True.")
 
-    exploration_cfg = config.get("exploration") or {}
+    exploration_cfg = parse_exploration_config(config)
+    decoupled = exploration_cfg["enabled"] and exploration_cfg["decoupled_actor"]
+    if decoupled and train_actor_critic and any(x is None for x in (
+            explorer, explorer_actor_critic, explorer_actor_optimizer, explorer_critic_optimizer)):
+        raise ValueError("Decoupled training requires explorer, both policies and their optimizers.")
     if train_world_model and explorer is not None and explorer_optimizer is None:
         raise ValueError("explorer_optimizer is required when training exploration.")
     training_cfg = config.get("training", {})
@@ -454,6 +528,8 @@ def train_dreamer_updates(
 
         if train_actor_critic:
             actor_critic.train()
+            explorer_metric_totals: dict[str, float] = {}
+            explorer_updates_this_row = 0
             assert actor_optimizer is not None and critic_optimizer is not None
             ac_metrics_accum: dict[str, float] = {
                 "extrinsic_reward_mean": 0.0,
@@ -483,7 +559,8 @@ def train_dreamer_updates(
                     else 0.0
                 )
                 ac_out = actor_critic.imagine_rollout(
-                    world_model, start_states, explorer=explorer, intrinsic_weight=active_intrinsic_weight
+                    world_model, start_states, explorer=None if decoupled else explorer,
+                    intrinsic_weight=0.0 if decoupled else active_intrinsic_weight, extrinsic_weight=1.0
                 )
                 for metric, key in (
                     ("extrinsic_reward_mean", "extrinsic_rewards"),
@@ -504,6 +581,32 @@ def train_dreamer_updates(
                 critic_optimizer.step()
 
                 actor_critic.update_target()
+                # Count completed task AC steps, not WM batches: cadence survives chunking and resume.
+                ac_updates_done += 1
+                if (decoupled and explorer_updates_done >= exploration_cfg["warmup_updates"]
+                        and ac_updates_done % exploration_cfg["explorer_ac_update_every"] == 0):
+                    explorer_actor_critic.train()
+                    exp_out = explorer_actor_critic.imagine_rollout(
+                        world_model, start_states.detach(), explorer=explorer,
+                        intrinsic_weight=exploration_cfg["beta_intrinsic"], extrinsic_weight=0.0,
+                        update_explorer_stats=True,
+                    )
+                    explorer_actor_optimizer.zero_grad(set_to_none=True)
+                    exp_out["actor_loss"].backward()
+                    clip_grad_norm_(explorer_actor_critic.actor.parameters(), actor_grad_clip)
+                    explorer_actor_optimizer.step()
+                    explorer_critic_optimizer.zero_grad(set_to_none=True)
+                    exp_out["critic_loss"].backward()
+                    clip_grad_norm_(explorer_actor_critic.critic.parameters(), critic_grad_clip)
+                    explorer_critic_optimizer.step()
+                    explorer_actor_critic.update_target()
+                    explorer_ac_updates_done += 1
+                    explorer_updates_this_row += 1
+                    for metric, key in (("actor_loss", "actor_loss"), ("critic_loss", "critic_loss"),
+                                        ("critic_value_mean", "critic_values"), ("actor_entropy", "entropy"),
+                                        ("return_scale", "return_scale")):
+                        name = "explorer_" + metric
+                        explorer_metric_totals[name] = explorer_metric_totals.get(name, 0.0) + float(exp_out[key].detach().mean().cpu())
 
                 ac_metrics_accum["actor_loss"] += float(ac_out["actor_loss"].detach().cpu())
                 ac_metrics_accum["actor_pg_loss"] += float(ac_out["actor_pg_loss"].cpu())
@@ -515,9 +618,17 @@ def train_dreamer_updates(
                 ac_metrics_accum["return_scale"] += float(ac_out["return_scale"].cpu())
                 ac_metrics_accum["alive_weight_mean"] += float(ac_out["alive_weights"].mean().cpu())
 
+            # Explorer losses describe only actual explorer updates in this row;
+            # omitted on skipped steps, rather than reporting a fictitious zero loss.
+            if explorer_updates_this_row:
+                log_row.update({key: value / explorer_updates_this_row
+                                for key, value in explorer_metric_totals.items()})
             for key, total in ac_metrics_accum.items():
                 log_row[key] = total / float(ac_updates_per_wm)
 
+        if decoupled:
+            log_row["ac_updates_done"] = ac_updates_done
+            log_row["explorer_ac_updates_done"] = explorer_ac_updates_done
         for key, value in log_row.items():
             if isinstance(value, float) and not math.isfinite(value):
                 raise FloatingPointError(f"Non-finite training metric '{key}={value}' at update {log_row['update']}.")
@@ -595,6 +706,7 @@ def load_dreamer_training_state(
             payload, resolved_config, action_dim, device
         )
         exploration_state.update(explorer=explorer, explorer_optimizer=explorer_optimizer)
+        exploration_state.update(_load_explorer_ac_state(payload, resolved_config, world_model, device))
 
     return (
         resolved_config,
@@ -618,6 +730,28 @@ def _load_exploration_training_state(
         optimizer.load_state_dict(payload["explorer_optimizer_state"])
         _optimizer_to_device(optimizer, device)
     return explorer, optimizer
+
+
+def _load_explorer_ac_state(
+    payload: dict[str, Any], config: dict[str, Any], world_model: WorldModel,
+    device: torch.device,
+) -> dict[str, Any]:
+    parse_exploration_config(config)
+    ac = load_dreamer_explorer_actor_critic_from_payload({**payload, "config": config}, world_model, device=device)
+    result = dict(explorer_actor_critic=ac, explorer_actor_optimizer=None,
+                  explorer_critic_optimizer=None, explorer_ac_updates_done=0)
+    if ac is not None:
+        cfg = config.get("actor_critic", {})
+        for name, module, default_lr in (("actor", ac.actor, 1e-4), ("critic", ac.critic, 3e-4)):
+            opt = torch.optim.Adam(module.parameters(), lr=float(cfg.get(name + "_lr", default_lr)))
+            key = "explorer_" + name + "_optimizer"
+            if payload.get("explorer_actor_critic_state") is not None and payload.get(key + "_state") is not None:
+                opt.load_state_dict(payload[key + "_state"])
+                _optimizer_to_device(opt, device)
+            result[key] = opt
+        if payload.get("explorer_actor_critic_state") is not None:
+            result["explorer_ac_updates_done"] = int(payload.get("metadata", {}).get("explorer_ac_updates_done", 0))
+    return result
 
 
 def _exploration_progress(explorer, row: dict[str, Any]) -> str:
@@ -794,6 +928,7 @@ def run_online_dreamer_training(
     allow_overwrite_existing_output: bool = False,
 ) -> dict[str, Any]:
     """Run online MiniDreamer training (World Model + Latent Actor-Critic + Policy Collection)."""
+    exploration_cfg = parse_exploration_config(config)
     seed = int(config.get("project", {}).get("seed", 0))
     seed_everything(seed)
     existing_artifacts = find_existing_dreamer_artifacts(output_dir)
@@ -856,6 +991,16 @@ def run_online_dreamer_training(
         explorer_optimizer = exploration_state["explorer_optimizer"]
     else:
         explorer, explorer_optimizer = _load_exploration_training_state({}, config, action_dim, device)
+        exploration_state.update(_load_explorer_ac_state({}, config, world_model, device))
+    exploration_cfg = parse_exploration_config(config)
+    decoupled = exploration_cfg["enabled"] and exploration_cfg["decoupled_actor"]
+    dual_state = {k: exploration_state[k] for k in (
+        "explorer_actor_critic", "explorer_actor_optimizer", "explorer_critic_optimizer", "explorer_ac_updates_done")}
+    collection_counts = {k: int(resume_metadata.get(k, 0)) for k in COLLECTION_COUNTERS}
+    schedule_rng = np.random.default_rng(seed) if decoupled else None
+    if decoupled and "collection_schedule_rng" in resume_metadata:
+        schedule_rng.bit_generator.state = resume_metadata["collection_schedule_rng"]
+
 
     save_config(config, run_dirs["base"] / "resolved_config.yaml")
 
@@ -920,12 +1065,15 @@ def run_online_dreamer_training(
                 explorer=explorer,
                 explorer_optimizer=explorer_optimizer,
                 explorer_updates_done=explorer_updates_done,
+                ac_updates_done=ac_updates_done, **dual_state,
             )
             warm_dt = time.perf_counter() - t_warm
             for row in warmup_logs:
                 row["env_steps"] = replay.env_steps
                 row["phase"] = "wm_warmup"
             train_logs.extend(warmup_logs)
+            if decoupled and warmup_logs:
+                dual_state["explorer_ac_updates_done"] = warmup_logs[-1]["explorer_ac_updates_done"]
             wm_updates_done += len(warmup_logs)
             explorer_updates_done += len(warmup_logs) if explorer is not None else 0
             print(
@@ -955,6 +1103,7 @@ def run_online_dreamer_training(
                 explorer=explorer,
                 explorer_optimizer=explorer_optimizer,
                 explorer_updates_done=explorer_updates_done,
+                ac_updates_done=ac_updates_done, **dual_state,
             )
             init_joint_dt = time.perf_counter() - t_init_joint
             joint_update_elapsed_sec += init_joint_dt
@@ -963,9 +1112,11 @@ def run_online_dreamer_training(
                 row["env_steps"] = replay.env_steps
                 row["phase"] = "initial_joint"
             train_logs.extend(init_joint_logs)
+            if decoupled and init_joint_logs:
+                dual_state["explorer_ac_updates_done"] = init_joint_logs[-1]["explorer_ac_updates_done"]
             wm_updates_done += len(init_joint_logs)
             explorer_updates_done += len(init_joint_logs) if explorer is not None else 0
-            ac_updates_done += len(init_joint_logs)
+            ac_updates_done = init_joint_logs[-1]["ac_updates_done"] if decoupled and init_joint_logs else ac_updates_done + len(init_joint_logs)
             print(
                 f"[dreamer] initial_joint done: updates={len(init_joint_logs)} "
                 f"({len(init_joint_logs) / max(1e-6, init_joint_dt):.2f} ups) "
@@ -1011,6 +1162,8 @@ def run_online_dreamer_training(
         }
         eval_logs.append(eval_row)
         ckpt_metadata = {
+            **(collection_counts if decoupled else {}),
+            **({"collection_schedule_rng": schedule_rng.bit_generator.state} if decoupled else {}),
             "mode": "online_dreamer",
             "env_steps": replay.env_steps,
             "is_final": bool(is_final),
@@ -1030,7 +1183,7 @@ def run_online_dreamer_training(
             critic_optimizer=critic_optimizer,
             explorer=explorer,
             explorer_optimizer=explorer_optimizer,
-            metadata=ckpt_metadata,
+            metadata=ckpt_metadata, **(dual_state if decoupled else {}),
         )
         eval_score_key = (
             max(float(stoch_metrics["success_rate"]), float(greedy_metrics["success_rate"])),
@@ -1048,7 +1201,7 @@ def run_online_dreamer_training(
                 critic_optimizer=critic_optimizer,
                 explorer=explorer,
                 explorer_optimizer=explorer_optimizer,
-                metadata={**ckpt_metadata, "is_best": True},
+                metadata={**ckpt_metadata, "is_best": True}, **(dual_state if decoupled else {}),
             )
         write_jsonl(run_dirs["metrics"] / "eval_metrics.jsonl", eval_logs)
 
@@ -1088,7 +1241,15 @@ def run_online_dreamer_training(
             num_steps=collect_steps,
             random_action_fraction=random_action_fraction,
             rng=rng,
+            exploration_config=exploration_cfg,
+            explorer_actor_critic=dual_state["explorer_actor_critic"],
+            explorer_updates_done=explorer_updates_done,
+            explorer_ac_updates_done=dual_state["explorer_ac_updates_done"],
+            schedule_rng=schedule_rng,
         )
+        if decoupled:
+            for key in collection_counts:
+                collection_counts[key] += collect_stats[key]
 
         t_joint = time.perf_counter()
         joint_logs = train_dreamer_updates(
@@ -1108,6 +1269,7 @@ def run_online_dreamer_training(
             explorer=explorer,
             explorer_optimizer=explorer_optimizer,
             explorer_updates_done=explorer_updates_done,
+            ac_updates_done=ac_updates_done, **dual_state,
         )
         joint_dt = time.perf_counter() - t_joint
         joint_update_elapsed_sec += joint_dt
@@ -1115,11 +1277,15 @@ def run_online_dreamer_training(
         for row in joint_logs:
             row["env_steps"] = replay.env_steps
             row["phase"] = "online_joint"
+            if decoupled:
+                row.update(collection_counts)
             row["collect_success_rate"] = float(collect_stats["success_rate"])
         train_logs.extend(joint_logs)
+        if decoupled and joint_logs:
+            dual_state["explorer_ac_updates_done"] = joint_logs[-1]["explorer_ac_updates_done"]
         wm_updates_done += len(joint_logs)
         explorer_updates_done += len(joint_logs) if explorer is not None else 0
-        ac_updates_done += len(joint_logs)
+        ac_updates_done = joint_logs[-1]["ac_updates_done"] if decoupled and joint_logs else ac_updates_done + len(joint_logs)
 
         iter_ups = len(joint_logs) / max(1e-6, joint_dt)
         avg_ups = joint_updates_timed / max(1e-6, joint_update_elapsed_sec)
@@ -1168,8 +1334,10 @@ def run_online_dreamer_training(
         actor_optimizer=actor_optimizer,
         critic_optimizer=critic_optimizer,
         explorer=explorer,
-        explorer_optimizer=explorer_optimizer,
+        explorer_optimizer=explorer_optimizer, **(dual_state if decoupled else {}),
         metadata={
+            **(collection_counts if decoupled else {}),
+            **({"collection_schedule_rng": schedule_rng.bit_generator.state} if decoupled else {}),
             "mode": "online_dreamer",
             "env_steps": replay.env_steps,
             "wm_updates_done": wm_updates_done,
@@ -1198,6 +1366,13 @@ def run_online_dreamer_training(
         "final_train": train_logs[-1] if train_logs else {},
         "final_eval": eval_logs[-1] if eval_logs else {},
     }
+    if decoupled:
+        summary.update(collection_counts)
+        summary["explorer_ac_updates_done"] = dual_state["explorer_ac_updates_done"]
+        for row in train_logs:
+            for key, value in row.items():
+                if key.startswith("explorer_") and key not in COLLECTION_COUNTERS:
+                    summary[key] = value
     write_json(run_dirs["metrics"] / "run_summary.json", summary)
     return summary
 

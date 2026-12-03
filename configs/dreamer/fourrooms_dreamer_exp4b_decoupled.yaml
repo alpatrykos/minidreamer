@@ -1,0 +1,21 @@
+extends: fourrooms_dreamer.yaml
+project:
+  name: minidreamer-fourrooms-exp4b-decoupled
+exploration:
+  enabled: true
+  ensemble_size: 5
+  hidden_dim: 256
+  num_layers: 2
+  lr: 0.0003
+  grad_clip_norm: 100.0
+  beta_intrinsic: 0.02
+  ema_decay: 0.99
+  std_min: 0.0001
+  clip_max: 3.0
+  warmup_updates: 500
+  decoupled_actor: true
+  collection_mode: "handoff"
+  explore_episode_prob: 0.4
+  handoff_min_steps: 20
+  handoff_max_steps: 50
+  explorer_ac_update_every: 2

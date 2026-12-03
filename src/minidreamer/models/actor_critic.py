@@ -382,6 +382,7 @@ class DreamerActorCritic(nn.Module):
         update_scale: bool | None = None,
         explorer: LatentDisagreementEnsemble | None = None,
         intrinsic_weight: float = 0.0,
+        extrinsic_weight: float = 1.0,
         update_explorer_stats: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Roll out policy in frozen world-model imagination and compute REINFORCE actor + critic losses.
@@ -392,6 +393,9 @@ class DreamerActorCritic(nn.Module):
         if (isinstance(intrinsic_weight, bool) or not isinstance(intrinsic_weight, (int, float))
                 or not math.isfinite(intrinsic_weight) or intrinsic_weight < 0.0):
             raise ValueError("intrinsic_weight must be finite and nonnegative.")
+        if (isinstance(extrinsic_weight, bool) or not isinstance(extrinsic_weight, (int, float))
+                or not math.isfinite(extrinsic_weight) or extrinsic_weight < 0.0):
+            raise ValueError("extrinsic_weight must be finite and nonnegative.")
         rollout_horizon = self.horizon if horizon is None else int(horizon)
         if rollout_horizon < 1:
             raise ValueError(f"horizon must be >= 1, got {rollout_horizon}.")
@@ -444,7 +448,8 @@ class DreamerActorCritic(nn.Module):
         with torch.no_grad():
             target_values = self.target_critic(features)  # [H+1, B]
             alive_weights = compute_alive_weights(continues)  # [H, B]
-            extrinsic_rewards = rewards
+            extrinsic_rewards = rewards  # Raw reward-head predictions, before weighting.
+            rewards = float(extrinsic_weight) * extrinsic_rewards
             intrinsic_raw = torch.zeros_like(rewards)
             intrinsic_bonus = torch.zeros_like(rewards)
             if explorer is not None and intrinsic_weight > 0.0:
@@ -454,7 +459,7 @@ class DreamerActorCritic(nn.Module):
                 )
                 intrinsic_raw = intr["raw"]
                 intrinsic_bonus = float(intrinsic_weight) * intr["normalized"]
-                rewards = extrinsic_rewards + intrinsic_bonus
+                rewards = rewards + intrinsic_bonus
             lambda_returns = compute_lambda_returns(rewards, target_values, continues, lambda_=lam)  # [H, B]
             if should_update_scale:
                 return_scale = self.update_return_scale(lambda_returns)
@@ -481,6 +486,8 @@ class DreamerActorCritic(nn.Module):
             "advantages": advantages.detach(),
             "alive_weights": alive_weights.detach(),
             "rewards": rewards.detach(),
+            "reward_mean": rewards.mean().detach(),
+            "extrinsic_reward_mean": extrinsic_rewards.mean().detach(),
             "extrinsic_rewards": extrinsic_rewards.detach(),
             "intrinsic_raw": intrinsic_raw.detach(),
             "intrinsic_bonus": intrinsic_bonus.detach(),
@@ -492,3 +499,11 @@ class DreamerActorCritic(nn.Module):
             "return_ema_low": self.return_ema_low.detach(),
             "return_ema_high": self.return_ema_high.detach(),
         }
+
+    def compute_actor_critic_losses(
+        self, world_model: WorldModel, start_states: RSSMState, *,
+        extrinsic_weight: float = 1.0, **kwargs: Any,
+    ) -> dict[str, torch.Tensor]:
+        """Compute losses with the same frozen imagination contract as imagine_rollout."""
+        return self.imagine_rollout(world_model, start_states,
+                                    extrinsic_weight=extrinsic_weight, **kwargs)

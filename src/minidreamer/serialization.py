@@ -119,6 +119,11 @@ def save_dreamer_checkpoint(
     rng_state: dict[str, Any] | None = None,
     explorer: LatentDisagreementEnsemble | None = None,
     explorer_optimizer: torch.optim.Optimizer | None = None,
+    *,
+    explorer_actor_critic: DreamerActorCritic | None = None,
+    explorer_actor_optimizer: torch.optim.Optimizer | None = None,
+    explorer_critic_optimizer: torch.optim.Optimizer | None = None,
+    explorer_ac_updates_done: int | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "model_state": world_model.state_dict(),
@@ -126,6 +131,13 @@ def save_dreamer_checkpoint(
         "config": sanitize_checkpoint_value(config),
         "metadata": sanitize_checkpoint_value(metadata or {}),
     }
+    for key, obj in (("explorer_actor_critic_state", explorer_actor_critic),
+                     ("explorer_actor_optimizer_state", explorer_actor_optimizer),
+                     ("explorer_critic_optimizer_state", explorer_critic_optimizer)):
+        if obj is not None:
+            payload[key] = sanitize_checkpoint_value(obj.state_dict())
+    if explorer_ac_updates_done is not None:
+        payload["metadata"]["explorer_ac_updates_done"] = int(explorer_ac_updates_done)
     if wm_optimizer is not None:
         payload["wm_optimizer_state"] = wm_optimizer.state_dict()
     if actor_optimizer is not None:
@@ -169,3 +181,20 @@ def load_dreamer_explorer_from_payload(
     if payload.get("explorer_state") is not None:
         explorer.load_state_dict(payload["explorer_state"])
     return explorer
+
+
+def load_dreamer_explorer_actor_critic_from_payload(
+    payload: dict[str, Any], world_model: WorldModel, *,
+    device: torch.device | str | None = None,
+) -> DreamerActorCritic | None:
+    """Restore an optional second policy, or initialize it for a legacy checkpoint."""
+    config = payload["config"]
+    cfg = config.get("exploration") or {}
+    if not (cfg.get("enabled", False) and cfg.get("decoupled_actor", False)):
+        return None
+    ac = DreamerActorCritic.from_config(config, action_dim=world_model.action_dim)
+    if device is not None:
+        ac = ac.to(device)
+    if payload.get("explorer_actor_critic_state") is not None:
+        ac.load_state_dict(payload["explorer_actor_critic_state"])
+    return ac
