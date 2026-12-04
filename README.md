@@ -26,7 +26,7 @@ The repository contains:
 
 ## Headline Results (`MiniGrid-FourRooms-v0`, Full-7 Actions)
 
-Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostic, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
+Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed self-normalized rejection), and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
 
 | Method | Training Env Steps | Eval Split (`N`, Seeds) | Win Rate | Mean Return | Notes |
 |:---|---:|:---|---:|---:|:---|
@@ -38,14 +38,17 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 | Dreamer Baseline `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`2 seeds: 0,1`)* | `35.8% ± 9.6%` / `37.0% ± 9.2%` | `0.271` / `0.269` | `~102–113 ms/ep` (CUDA) |
 | **Exp 4b Decoupled `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`47.2% ± 9.0%` / `48.5% ± 11.4%`** | **`0.351` / `0.342`** | **`+11.4` / `+11.5 pp` vs Base** (`2/2` matched seeds) |
 | **Exp 4b Decoupled Best Ckpt (Greedy)** | **`80k–95k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`51.5% ± 10.8%`** | **`0.373`** | **`+4.5 pp` vs Base** (`47.0%`); `exp4b_seed1 = 64.0%` |
-| *Exp 4b `V_task`-Gated Latest (Greedy, Diagnostic)* | *`100k`* | *Held-Out `N=200` (`seed=0` only)* | ***`55.5%`*** *(`111/200`)* | ***`0.395`*** | *`+14.5 pp` vs `41.0%` (`p=0.0001`); `best.pt` fragile (`43.5%`)* |
+| *Exp 4b `V_task`-Gated Latest (Greedy, Diagnostic)* | *`100k`* | *Held-Out `N=200` (`seed=0` only)* | *`55.5%` (`111/200`)* | *`0.395`* | *`+14.5 pp` vs `41.0%` (`p=0.0001`); **rejected across 3 seeds** (see below)* |
 
 *\*Multi-seed values report `mean ± sample std (ddof=1)` on unseen held-out `seeds 100..299`; `baseline_seed2` is pending for an exact 3-vs-3 paired comparison.*
 
 - **Why Decoupling Matters (Exp 4 → Exp 4b):** Coupling positive-only z-scored Plan2Explore bonuses into a single Actor-Critic inflated imagined critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins despite `60–74%` goal visibility). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0` across all 3 seeds) and a quarantined `explorer_actor_critic` (`70.0% ± 3.6%` held-out `gvis`) with unprivileged 40% `[20, 50]` handoff lifted unbiased `latest` held-out win rates by **`+11.4–11.5 pp`** (`47.2%` greedy / `48.5%` stoch) and peaked at **`64.0%`** on `exp4b_seed1` (`best` greedy).
+- **Test-Time Gating Rejected Across 3 Seeds:** Zero-shot 3-seed held-out follow-up (`N=600` pooled, locked on `seed=0` dev) rejected explorer-first self-normalized gating as a general wrapper — the best gate (`unlabeled_quantile`, `q*=0.50`) reached `50.8% ± 4.2%` on `latest` (`p=0.101`) but regressed to `45.2% ± 8.4%` on `best` (`-6.3 pp`, `p=0.0018`) by hurting strong `exp4b_seed1` (`-10.0` to `-11.5 pp`) via mid-approach flip-backs; only the standalone Exp 4b decoupled training gain holds across seeds ([results.md](results.md)).
 - **3× GPU-Packed RunPod Economics:** Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed in **`99.3 min`** for **`$1.47` total (`$0.49 / run`**, `3.08×` cheaper than `$1.51` single-job) while retaining **`98%`** of single-job Exp 4b update throughput (`4.31–4.33 ups`).
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
+
+*(Note: the hatched `55.5%` `Exp 4b V_task-Gate*` bar is a `seed=0`-only `latest` diagnostic; 3-seed zero-shot self-normalized gating was rejected as a general wrapper — see [results.md](results.md).)*
 
 ![Exp 4 Wireheading Diagnosis and Exp 4b Multi-Seed Confirmation](plots/dreamer_exp4_vs_exp4b_diagnosis.png)
 

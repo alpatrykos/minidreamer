@@ -32,7 +32,7 @@
 | **Exp 4b Decoupled — `latest` Greedy** | **`3` (`0, 1, 2`)** | **`47.17% ± 9.00%`** | **`0.3508 ± 0.0606`** | **`62.3%`** | **`75.5%`** | **`+11.42 pp` vs Base** (`+12.0` s0 / `+15.0` s1) |
 | **Exp 4b Decoupled — `latest` Stoch** | **`3` (`0, 1, 2`)** | **`48.50% ± 11.43%`** | **`0.3415 ± 0.0718`** | **`63.7%`** | **`75.5%`** | **`+11.50 pp` vs Base** (`+9.5` s0 / `+18.0` s1) |
 | **Exp 4b Decoupled — `best` Greedy** | **`3` (`0, 1, 2`)** | **`51.50% ± 10.83%`** | **`0.3729 ± 0.0611`** | **`65.3%`** | **`78.3%`** | **`+4.50 pp` vs Base**; `exp4b_seed1 = 64.0%` |
-| *Exp 4b `V_task`-Gated `latest` Greedy (Diagnostic)* | *`1` (`seed=0` only)* | ***`55.5%` (`111/200`)*** | ***`0.3952`*** | ***`72.5%`*** | ***`76.6%`*** | *`+14.5 pp` vs `41.0%` standalone (`p=0.0001`); `best.pt` fragile (`43.5%`, Section 7)* |
+| *Exp 4b `V_task`-Gated `latest` Greedy (Diagnostic)* | *`1` (`seed=0` only)* | *`55.5%` (`111/200`)* | *`0.3952`* | *`72.5%`* | *`76.6%`* | *`+14.5 pp` vs `41.0%` standalone (`p=0.0001`); **rejected across 3 seeds** (Section 7A)* |
 
 *\*`baseline_seed2` is pending for an exact 3-vs-3 paired table; see Section 6 for per-seed rows and variance analysis.*
 
@@ -40,6 +40,8 @@
 - On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20–27× faster** per episode than CEM (`432–584 ms/ep` total vs. `11,850 ms/ep`), and **`~102–113 ms/ep`** on RTX 4090 CUDA.
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
+
+*(Note: the hatched `55.5%` `Exp 4b V_task-Gate*` bar above is a single-seed `seed=0` `dreamer_latest.pt` diagnostic; zero-shot 3-seed self-normalized evaluation in Section 7A rejected explorer-first stepwise gating as a general wrapper.)*
 
 ---
 
@@ -223,7 +225,32 @@ Because Exp 4b checkpoints contain both a high-coverage explorer (`70.0% ± 3.6%
 | **`best` / Greedy** | `45.0%` (`90/200`) | **`51.0%` (`K=35`)** | `43.5%` (`87/200`, stepwise `0.85`) | `-1.5 pp` (`p=0.7552`); `-7.5 pp` vs timed (`p=0.0315`) | `65.5%` / `66.4%` / `1.0%` *(ret `0.3218`)* |
 | **`best` / Stoch** | `43.0%` (`86/200`) | `47.0%` (`K=35`) | `44.0%` (`88/200`, latched `0.9125`) | `+1.0 pp` (`p=0.8804`); `-3.0 pp` vs timed (`p=0.4050`) | `65.5%` / `67.2%` / `1.2%` *(ret `0.2908`)* |
 
-- **Honest Verdict (Strong Mechanism + Calibration Fragility):** On `dreamer_latest.pt`, unprivileged `V_task` gating produced a statistically strong **`+14.5 pp` held-out jump to `55.5%` (`111/200`, `p=0.0001`)**, lifting `goal_visible_rate` to `72.5%` while cutting greedy no-ops from `11.4% → 1.5%` (`85.2%` explorer steps, `1.615` switches/ep). However, on `dreamer_best.pt` (same `seed=0` run), the dev-locked fixed scalar threshold (`0.85`) over-delegated to the explorer (`93.8%` explorer steps, `22.3%` explorer-trace false negatives) and underperformed both standalone (`45.0%`) and timed handoff (`51.0%`). Because raw critic value scale drifts across checkpoints and seeds, **self-normalized / online-quantile gating** (validated across all 3 seeds) is needed before adopting test-time gating as a default. *(RNG note: local standalone `latest` stoch re-eval under fixed `torch.manual_seed(0)` scores `38.0%` on dev `0..99` vs. `41.0%` on the ongoing training RNG stream; all held-out comparisons above use the exact same local RNG convention.)*
+- **Honest Verdict (Strong Mechanism + Calibration Fragility):** On `dreamer_latest.pt`, unprivileged `V_task` gating produced a statistically strong **`+14.5 pp` held-out jump to `55.5%` (`111/200`, `p=0.0001`)**, lifting `goal_visible_rate` to `72.5%` while cutting greedy no-ops from `11.4% → 1.5%` (`85.2%` explorer steps, `1.615` switches/ep). However, on `dreamer_best.pt` (same `seed=0` run), the dev-locked fixed scalar threshold (`0.85`) over-delegated to the explorer (`93.8%` explorer steps, `22.3%` explorer-trace false negatives) and underperformed both standalone (`45.0%`) and timed handoff (`51.0%`). Because raw critic value scale drifts across checkpoints and seeds, **self-normalized / online-quantile gating** was subsequently evaluated zero-shot across all 3 seeds in Section 7A below. *(RNG note: local standalone `latest` stoch re-eval under fixed `torch.manual_seed(0)` scores `38.0%` on dev `0..99` vs. `41.0%` on the ongoing training RNG stream; all held-out comparisons above use the exact same local RNG convention.)*
+
+### 7A. 3-Seed Zero-Shot Self-Normalized Gating Follow-Up (Negative Result)
+
+To test whether removing raw critic-scale drift yields a general Exp 4b test-time wrapper, we ran a strictly read-only (`$0.00` local CPU), unprivileged 3-seed zero-shot diagnostic across all 6 Exp 4b checkpoints (`seeds 0, 1, 2 × {latest, best}`):
+
+- **Zero-Leakage Protocol:** For each method, a single global hyperparameter was swept and locked strictly on `exp4b_seed0` (`latest` + `best`) dev `seeds 0..99` (greedy) **before** running any evaluation on `exp4b_seed1`, `exp4b_seed2`, or unseen held-out `seeds 100..299` (`N = 200` per checkpoint = **`600` pooled episodes per checkpoint type**, exact matched episodes for two-sided McNemar tests). Three self-normalized gates were tested against standalone `task` and Timed Handoff (`K* = 40`):
+  - **Gate A (`ema_norm`, `alpha* = 0.70`):** normalizes `V_task` via each checkpoint's stored `return_ema_low/high`.
+  - **Gate B (`unlabeled_quantile`, `q* = 0.50`):** sets per-checkpoint `tau_auto` to the `q`-quantile of `V_task` on 20 unlabeled explorer rollouts (`seeds 900..919`, zero rewards/labels read).
+  - **Gate C (`imagined_reward`, `rho* = 0.50`):** gates on `max_{h=1..8} reward_head(feat_{t+h})` in imagination.
+
+#### Pooled 3-Seed Held-Out Results (`N = 600` per Checkpoint Type, Greedy; `mean ± sample std (ddof=1)`)
+
+| Method (Global Param Locked on `seed=0` Dev) | `latest` Win Rate (`N=600`) | `latest` Δ vs `task` (`McNemar p`) | `latest` Return | `best` Win Rate (`N=600`) | `best` Δ vs `task` (`McNemar p`) | `best` Return |
+|:---|---:|---:|---:|---:|---:|---:|
+| **Standalone `task`** | `47.2% ± 9.0%` (`283/600`) | — | `0.351` | **`51.5% ± 10.8%`** (`309/600`) | — | **`0.373`** |
+| **Timed Handoff (`K*=40`)** | **`52.7% ± 7.9%`** (`316/600`) | **`+5.5 pp` (`p=0.0061`)** | `0.277` | `50.5% ± 10.0%` (`303/600`) | `-1.0 pp` (`p=0.624`) | `0.257` |
+| **Gate B: `unlabeled_quantile` (`q*=0.50`)** | `50.8% ± 4.2%` (`305/600`) | `+3.7 pp` (`p=0.101`) | **`0.361`** | `45.2% ± 8.4%` (`271/600`) | **`-6.3 pp` (`p=0.0018`)** | `0.321` |
+| **Gate C: `imagined_reward` (`rho*=0.50`)** | `47.3% ± 2.1%` (`284/600`) | `+0.2 pp` (`p=1.00`) | `0.340` | `41.2% ± 7.2%` (`247/600`) | **`-10.3 pp` (`p=3.6e-7`)** | `0.299` |
+| **Gate A: `ema_norm` (`alpha*=0.70`)** | `47.8% ± 7.3%` (`287/600`) | `+0.7 pp` (`p=0.816`) | `0.330` | `38.3% ± 4.0%` (`230/600`) | **`-13.2 pp` (`p=4.6e-10`)** | `0.275` |
+
+*(Stochastic mode check on the strongest self-normalized gate, Gate B `q*=0.50`, showed the same pattern: `50.2% ± 2.8%` vs. `48.5% ± 11.4%` standalone on `latest` [`+1.7 pp`, `p=0.463`, return `0.356` vs. `0.342`], and `42.3% ± 3.8%` vs. `46.8% ± 8.4%` on `best` [`-4.5 pp`, `p=0.0328`, return `0.303` vs. `0.329`].)*
+
+- **Why `seed=0` Fooled Single-Seed Tuning:** On `exp4b_seed0` (`latest`), the standalone task actor under-explored (`53.0%` `gvis`, `11.4%` no-op), so delegating `91%` of steps to the explorer yielded a `+21.0 pp` `gvis` surge (`53.0% → 74.0%`, Gate B `55.5%`, `+14.5 pp`, `p=8.2e-5`) and also lifted `seed0 best` (`45.0% → 47.0%`). By contrast, strong seed `exp4b_seed1` already reached **`71.0%` (`latest`) / `75.0%` (`best`) `gvis` standalone** (and `exp4b_seed2 best` had a weaker `61.0%` `gvis` explorer), leaving little or negative exploration headroom.
+- **Stepwise Flip-Back Tax:** Under explorer-first stepwise gating (`85%–98%` explorer steps), momentary `V_task` dips during navigation triggered **`1.2–2.0` switches/ep**, handing control back to the goal-avoiding explorer mid-approach. This cut `succ|gvis` by `-12` to `-31 pp` on strong checkpoints and hurt `exp4b_seed1` by **`-10.0 pp` (`latest`, `p=0.0078`) to `-11.5 pp` (`best`, `p=0.0022`)** under Gate B (and up to `-26.0 pp` under Gate A on `best`). Timed Handoff (`K*=40`) avoided flip-backs (`1.00` switch/ep) and lifted `latest` on `3/3` seeds (`+5.5 pp`, `p=0.0061`), but wasted 40 steps up front and lost `-0.074` (`latest`) / `-0.116` (`best`) mean return.
+- **Conclusion (Rejected):** **Explorer-first stepwise test-time gating is rejected as a general Exp 4b wrapper.** While Gate B acts as a variance-compressing rescue heuristic for under-exploring checkpoints, every tested self-normalized gate significantly regresses pooled `best` performance (`-6.3` to `-13.2 pp`, all `p <= 0.0018`). **Only the standalone Exp 4b decoupled training gain holds across seeds.** Any future test-time switching work would require a task-first stall fallback and/or latched hysteresis commitment rather than explorer-first stepwise switching.
 
 ---
 
