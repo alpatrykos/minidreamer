@@ -5,6 +5,7 @@ from typing import Any
 
 import torch
 from torch import nn
+from minidreamer.models.rssm import stochastic_dim
 from torch.nn import functional as F
 
 from minidreamer.models.actor_critic import _build_mlp
@@ -65,7 +66,7 @@ class LatentDisagreementEnsemble(nn.Module):
                     raise ValueError(f"{key} must not be a bool.")
                 kwargs[key] = cast(cfg[key])
         return cls(
-            feature_dim if feature_dim is not None else int(model["deter_dim"]) + int(model["stoch_dim"]),
+            feature_dim if feature_dim is not None else int(model["deter_dim"]) + stochastic_dim(model),
             action_dim,
             embedding_dim if embedding_dim is not None else int(model["embedding_dim"]),
             **kwargs,

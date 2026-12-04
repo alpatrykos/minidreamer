@@ -1,0 +1,10 @@
+extends: fourrooms_dreamer_exp4b_decoupled.yaml
+project:
+  name: minidreamer-fourrooms-exp5-discrete-rssm
+model:
+  stoch_type: categorical
+  stoch_categories: 32
+  stoch_classes: 32
+  unimix_ratio: 0.01
+training:
+  kl_balance: 0.8

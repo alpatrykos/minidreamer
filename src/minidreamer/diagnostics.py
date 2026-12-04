@@ -10,7 +10,7 @@ import torch.nn.functional as F
 
 from minidreamer.config import load_config
 from minidreamer.data.replay_buffer import Episode, ReplayBuffer
-from minidreamer.models.rssm import RSSMState
+from minidreamer.models.rssm import RSSMState, stochastic_dim
 from minidreamer.models.world_model import WorldModel
 from minidreamer.serialization import load_world_model_checkpoint
 from minidreamer.utils.common import get_device, write_json
@@ -36,12 +36,8 @@ def _collate_episodes(
 
 
 def _slice_state_batch(state: RSSMState, start: int, end: int) -> RSSMState:
-    return RSSMState(
-        deter=state.deter[start:end],
-        stoch=state.stoch[start:end],
-        mean=state.mean[start:end],
-        std=state.std[start:end],
-    )
+    return state[start:end]
+
 
 
 def _discounted_returns_batch(
@@ -320,7 +316,7 @@ def evaluate_split_diagnostics(
     recon_sq_err_sum = 0.0
     recon_elem_count = 0
 
-    kl_per_dim_sum = np.zeros(model.rssm.stoch_dim, dtype=np.float64)
+    kl_per_dim_sum = np.zeros(model.rssm.stoch_categories if model.rssm.stoch_type == "categorical" else model.rssm.stoch_dim, dtype=np.float64)
     kl_step_sum = 0.0
     kl_clamped_sum = 0.0
     kl_below_free_nats_count = 0
@@ -361,19 +357,25 @@ def evaluate_split_diagnostics(
             obs, actions, lengths = _collate_episodes(chunk, device)
             outputs = model.observe_sequence(obs, actions, sample=False)
 
-            kl_dim_batch = model.rssm.kl_divergence_per_dim(
-                outputs.post_mean,
-                outputs.post_std,
-                outputs.prior_mean,
-                outputs.prior_std,
-            )  # [B, T_max, stoch_dim]
+            if model.rssm.stoch_type == "categorical":
+                q = model.rssm.categorical_probs(outputs.post_logits)
+                p = model.rssm.categorical_probs(outputs.prior_logits)
+                tiny = torch.finfo(q.dtype).tiny
+                kl_dim_batch = (q * (q.clamp_min(tiny).log() - p.clamp_min(tiny).log())).sum(-1).clamp_min(0)
+            else:
+                kl_dim_batch = model.rssm.kl_divergence_per_dim(
+                    outputs.post_mean,
+                    outputs.post_std,
+                    outputs.prior_mean,
+                    outputs.prior_std,
+                )  # [B, T_max, stoch_dim]
             kl_step_batch = kl_dim_batch.sum(dim=-1)  # [B, T_max]
 
             # Stack states across time: [B, T_max+1, D] for fast vectorized window indexing
             deter_all = torch.stack([state.deter for state in outputs.states], dim=1)
             stoch_all = torch.stack([state.stoch for state in outputs.states], dim=1)
-            mean_all = torch.stack([state.mean for state in outputs.states], dim=1)
-            std_all = torch.stack([state.std for state in outputs.states], dim=1)
+            mean_all = torch.stack([state.mean if state.mean is not None else state.logits for state in outputs.states], dim=1)
+            std_all = torch.stack([state.std if state.std is not None else state.logits for state in outputs.states], dim=1)
 
             for b_idx, (episode, steps) in enumerate(zip(chunk, lengths)):
                 total_steps += steps
@@ -451,8 +453,9 @@ def evaluate_split_diagnostics(
                 chunk_states = RSSMState(
                     deter=torch.cat(win_deter, dim=0),
                     stoch=torch.cat(win_stoch, dim=0),
-                    mean=torch.cat(win_mean, dim=0),
-                    std=torch.cat(win_std, dim=0),
+                    mean=torch.cat(win_mean, dim=0) if model.rssm.stoch_type == "gaussian" else None,
+                    logits=torch.cat(win_mean, dim=0) if model.rssm.stoch_type == "categorical" else None,
+                    std=torch.cat(win_std, dim=0) if model.rssm.stoch_type == "gaussian" else None,
                 )
                 chunk_actions = torch.cat(win_actions, dim=0)
                 chunk_targets = torch.cat(win_targets, dim=0) if win_targets else None
@@ -972,7 +975,7 @@ def evaluate_world_model_diagnostics(
 def infer_action_dim_from_checkpoint(checkpoint_path: str | Path) -> int:
     payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     model_state = payload["model_state"]
-    stoch_dim = int(payload["config"]["model"]["stoch_dim"])
+    stoch_dim = stochastic_dim(payload["config"]["model"])
     input_weight = model_state["rssm.input_net.0.weight"]
     return int(input_weight.shape[1] - stoch_dim)
 

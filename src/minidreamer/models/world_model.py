@@ -11,21 +11,23 @@ from torch import nn
 from minidreamer.models.decoder import ConvDecoder
 from minidreamer.models.encoder import ConvEncoder
 from minidreamer.models.heads import DoneHead, RewardHead
-from minidreamer.models.rssm import RSSM, RSSMState
+from minidreamer.models.rssm import RSSM, RSSMState, validate_ratio
 from minidreamer.utils.common import masked_mean
 
 
 @dataclass
 class WorldModelOutputs:
     states: list[RSSMState]
-    prior_mean: torch.Tensor
-    prior_std: torch.Tensor
-    post_mean: torch.Tensor
-    post_std: torch.Tensor
+    prior_mean: torch.Tensor | None
+    prior_std: torch.Tensor | None
+    post_mean: torch.Tensor | None
+    post_std: torch.Tensor | None
     reward_pred: torch.Tensor
     done_logits: torch.Tensor
     reconstructions: torch.Tensor | None
     embeddings: torch.Tensor | None = None
+    prior_logits: torch.Tensor | None = None
+    post_logits: torch.Tensor | None = None
 
 
 class WorldModel(nn.Module):
@@ -39,6 +41,10 @@ class WorldModel(nn.Module):
         use_decoder: bool = True,
         min_std: float = 0.1,
         obs_channels: int = 3,
+        stoch_type: str = "gaussian",
+        stoch_categories: int = 32,
+        stoch_classes: int = 32,
+        unimix_ratio: float = 0.01,
     ) -> None:
         super().__init__()
         self.action_dim = action_dim
@@ -57,8 +63,11 @@ class WorldModel(nn.Module):
             stoch_dim=stoch_dim,
             hidden_dim=hidden_dim,
             min_std=min_std,
+            stoch_type=stoch_type, stoch_categories=stoch_categories,
+            stoch_classes=stoch_classes, unimix_ratio=unimix_ratio,
         )
-        feature_dim = deter_dim + stoch_dim
+        self.stoch_dim = self.rssm.stoch_dim
+        self.feature_dim = feature_dim = self.rssm.feature_dim
         self.reward_head = RewardHead(feature_dim, hidden_dim=hidden_dim)
         self.done_head = DoneHead(feature_dim, hidden_dim=hidden_dim)
         self.decoder = ConvDecoder(feature_dim, out_channels=obs_channels) if use_decoder else None
@@ -66,6 +75,8 @@ class WorldModel(nn.Module):
     @classmethod
     def from_config(cls, config: dict, action_dim: int, obs_channels: int = 3) -> "WorldModel":
         model_cfg = config["model"]
+        if config.get("training", {}).get("kl_balance") is not None:
+            validate_ratio(config["training"]["kl_balance"], "kl_balance")
         return cls(
             action_dim=action_dim,
             embedding_dim=model_cfg["embedding_dim"],
@@ -75,6 +86,7 @@ class WorldModel(nn.Module):
             use_decoder=model_cfg.get("use_decoder", True),
             min_std=model_cfg.get("min_std", 0.1),
             obs_channels=obs_channels,
+            **{k: model_cfg[k] for k in ("stoch_type", "stoch_categories", "stoch_classes", "unimix_ratio") if k in model_cfg},
         )
 
     @property
@@ -140,10 +152,12 @@ class WorldModel(nn.Module):
             recon_tensor = None
         return WorldModelOutputs(
             states=states,
-            prior_mean=torch.stack(prior_means, dim=1),
-            prior_std=torch.stack(prior_stds, dim=1),
-            post_mean=torch.stack(post_means, dim=1),
-            post_std=torch.stack(post_stds, dim=1),
+            prior_mean=torch.stack(prior_means, dim=1) if self.rssm.stoch_type == "gaussian" else None,
+            prior_logits=torch.stack(prior_means, dim=1) if self.rssm.stoch_type == "categorical" else None,
+            post_logits=torch.stack([s.logits for s in states[1:]], dim=1) if self.rssm.stoch_type == "categorical" else None,
+            prior_std=torch.stack(prior_stds, dim=1) if self.rssm.stoch_type == "gaussian" else None,
+            post_mean=torch.stack(post_means, dim=1) if self.rssm.stoch_type == "gaussian" else None,
+            post_std=torch.stack(post_stds, dim=1) if self.rssm.stoch_type == "gaussian" else None,
             reward_pred=reward_pred,
             done_logits=done_logits,
             reconstructions=recon_tensor,
@@ -206,15 +220,42 @@ class WorldModel(nn.Module):
                 mask,
             )
 
-        kl_per_step = self.rssm.kl_divergence(
-            outputs.post_mean,
-            outputs.post_std,
-            outputs.prior_mean,
-            outputs.prior_std,
-        )
+        balance = training_cfg.get("kl_balance")
+        if balance is not None:
+            balance = validate_ratio(balance, "kl_balance")
+        # A posterior sample also feeds later recurrent priors. Detach that
+        # input on the dynamics branch so its KL cannot train the encoder or
+        # posterior indirectly through earlier timesteps. Values stay identical.
+        dyn_stats = None
+        if balance is not None and "actions" in batch:
+            deter = outputs.states[0].deter.detach()
+            stats = []
+            for t, previous in enumerate(outputs.states[:-1]):
+                deter = self.rssm._next_deter(
+                    RSSMState(deter, previous.stoch.detach()), batch["actions"][:, t])
+                stats.append(self.rssm.prior_net(deter))
+            dyn_stats = torch.stack(stats, dim=1)
+        if self.rssm.stoch_type == "categorical":
+            q = self.rssm.categorical_probs(outputs.post_logits)
+            p = self.rssm.categorical_probs(outputs.prior_logits)
+            kl_per_step = self.rssm.kl_categorical(q, p)
+            dyn_p = p if dyn_stats is None else self.rssm.categorical_probs(dyn_stats.reshape_as(outputs.prior_logits))
+            dyn_raw = self.rssm.kl_categorical(q.detach(), dyn_p)
+            rep_raw = self.rssm.kl_categorical(q, p.detach())
+            entropy = -(q * q.clamp_min(torch.finfo(q.dtype).tiny).log()).sum((-1, -2))
+        else:
+            q, qs, p, ps = outputs.post_mean, outputs.post_std, outputs.prior_mean, outputs.prior_std
+            kl_per_step = self.rssm.kl_divergence(q, qs, p, ps)
+            dyn_p, dyn_ps = (p, ps) if dyn_stats is None else self.rssm._stats(dyn_stats)
+            dyn_raw = self.rssm.kl_divergence(q.detach(), qs.detach(), dyn_p, dyn_ps)
+            rep_raw = self.rssm.kl_divergence(q, qs, p.detach(), ps.detach())
+            entropy = (qs.log() + 0.5 * (1.0 + np.log(2.0 * np.pi))).sum(-1)
         free_nats = torch.full_like(kl_per_step, float(training_cfg.get("free_nats", 1.0)))
         raw_kl = masked_mean(kl_per_step, mask)
-        kl_loss = masked_mean(torch.maximum(kl_per_step, free_nats), mask)
+        dyn = torch.maximum(dyn_raw, free_nats)
+        rep = torch.maximum(rep_raw, free_nats)
+        kl_loss = masked_mean(torch.maximum(kl_per_step, free_nats) if balance is None
+                              else balance * dyn + (1 - balance) * rep, mask)
 
         if outputs.reconstructions is not None and training_cfg.get("beta_recon", 0.0) > 0.0:
             recon_target = batch["obs"][:, 1:]
@@ -245,6 +286,10 @@ class WorldModel(nn.Module):
             "done_loss": done_loss.detach(),
             "kl_loss": kl_loss.detach(),
             "raw_kl": raw_kl.detach(),
+            "kl_raw": raw_kl.detach(),
+            "kl_dyn": masked_mean(dyn, mask),
+            "kl_rep": masked_mean(rep, mask),
+            "post_entropy": masked_mean(entropy, mask).detach(),
             "recon_loss": recon_loss.detach(),
             "reward_mse": reward_sq_err.mul(mask).sum() / mask.sum().clamp_min(1.0),
             "done_bce": F.binary_cross_entropy_with_logits(outputs.done_logits, done_target, reduction="none").mul(mask).sum() / mask.sum().clamp_min(1.0),

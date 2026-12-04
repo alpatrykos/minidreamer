@@ -99,12 +99,18 @@ def evaluate_world_model(
             outputs = model.observe_sequence(batch["obs"], batch["actions"], sample=False)
             reward_mse = F.mse_loss(outputs.reward_pred, batch["rewards"], reduction="none").mean()
             done_bce = F.binary_cross_entropy_with_logits(outputs.done_logits, batch["done"], reduction="none").mean()
-            kl = model.rssm.kl_divergence(
-                outputs.post_mean,
-                outputs.post_std,
-                outputs.prior_mean,
-                outputs.prior_std,
-            ).mean()
+            if model.rssm.stoch_type == "categorical":
+                kl = model.rssm.kl_categorical(
+                    model.rssm.categorical_probs(outputs.post_logits),
+                    model.rssm.categorical_probs(outputs.prior_logits),
+                ).mean()
+            else:
+                kl = model.rssm.kl_divergence(
+                    outputs.post_mean,
+                    outputs.post_std,
+                    outputs.prior_mean,
+                    outputs.prior_std,
+                ).mean()
             metrics["reward_mse"].append(float(reward_mse.cpu()))
             metrics["done_bce"].append(float(done_bce.cpu()))
             metrics["kl_loss"].append(float(kl.cpu()))

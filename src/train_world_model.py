@@ -46,6 +46,7 @@ def train_world_model_updates(
             "reward_loss": float(losses["reward_loss"].cpu()),
             "done_loss": float(losses["done_loss"].cpu()),
             "kl_loss": float(losses["kl_loss"].cpu()),
+            **{"wm_" + k: float(losses[k].detach().cpu()) for k in ("kl_raw", "kl_dyn", "kl_rep", "post_entropy")},
             "recon_loss": float(losses["recon_loss"].cpu()),
         }
         logs.append(log_row)

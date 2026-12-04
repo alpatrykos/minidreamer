@@ -500,6 +500,7 @@ def train_dreamer_updates(
             log_row.update(
                 {
                     "wm_loss": float(wm_losses["loss"].detach().cpu()),
+                    **{"wm_" + k: float(wm_losses[k].detach().cpu()) for k in ("kl_raw", "kl_dyn", "kl_rep", "post_entropy")},
                     "reward_loss": float(wm_losses["reward_loss"].cpu()),
                     "done_loss": float(wm_losses["done_loss"].cpu()),
                     "kl_loss": float(wm_losses["kl_loss"].cpu()),

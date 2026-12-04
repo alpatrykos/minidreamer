@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+import math
 
 import torch
 import torch.nn.functional as F
@@ -11,27 +12,52 @@ from torch import nn
 class RSSMState:
     deter: torch.Tensor
     stoch: torch.Tensor
-    mean: torch.Tensor
-    std: torch.Tensor
+    mean: torch.Tensor | None = None
+    std: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
 
     def features(self) -> torch.Tensor:
         return torch.cat([self.deter, self.stoch], dim=-1)
 
+    def map(self, fn) -> "RSSMState":
+        return RSSMState(**{f.name: None if (v := getattr(self, f.name)) is None else fn(v)
+                            for f in fields(self)})
+
     def detach(self) -> "RSSMState":
-        return RSSMState(
-            deter=self.deter.detach(),
-            stoch=self.stoch.detach(),
-            mean=self.mean.detach(),
-            std=self.std.detach(),
-        )
+        return self.map(lambda v: v.detach())
+
+    def to(self, *args, **kwargs) -> "RSSMState":
+        return self.map(lambda v: v.to(*args, **kwargs))
+
+    def __getitem__(self, index) -> "RSSMState":
+        return self.map(lambda v: v[index])
 
     def repeat(self, count: int) -> "RSSMState":
-        return RSSMState(
-            deter=self.deter.repeat(count, 1),
-            stoch=self.stoch.repeat(count, 1),
-            mean=self.mean.repeat(count, 1),
-            std=self.std.repeat(count, 1),
-        )
+        return self.map(lambda v: v.repeat(count, *([1] * (v.ndim - 1))))
+
+    @classmethod
+    def stack(cls, states, dim=0) -> "RSSMState":
+        return cls(**{f.name: None if getattr(states[0], f.name) is None else
+                      torch.stack([getattr(s, f.name) for s in states], dim=dim)
+                      for f in fields(cls)})
+
+
+def validate_ratio(value, name, upper=1.0, inclusive=True):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        value = float(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(value) or value < 0 or value > upper or (not inclusive and value == upper):
+        raise ValueError(f"Invalid {name}: {value}")
+    return value
+
+
+def stochastic_dim(config):
+    if config.get("stoch_type", "gaussian") == "categorical":
+        return config.get("stoch_categories", 32) * config.get("stoch_classes", 32)
+    return int(config["stoch_dim"])
 
 
 class RSSM(nn.Module):
@@ -43,8 +69,24 @@ class RSSM(nn.Module):
         stoch_dim: int = 32,
         hidden_dim: int = 256,
         min_std: float = 0.1,
+        stoch_type: str = "gaussian",
+        stoch_categories: int = 32,
+        stoch_classes: int = 32,
+        unimix_ratio: float = 0.01,
     ) -> None:
         super().__init__()
+        if stoch_type not in ("gaussian", "categorical"):
+            raise ValueError("Invalid stoch_type")
+        for name, value, minimum in (("stoch_categories", stoch_categories, 1), ("stoch_classes", stoch_classes, 2)):
+            if type(value) is not int or value < minimum:
+                raise ValueError(f"Invalid {name}")
+        self.stoch_type = stoch_type
+        self.stoch_categories = stoch_categories
+        self.stoch_classes = stoch_classes
+        self.unimix_ratio = validate_ratio(unimix_ratio, "unimix_ratio", inclusive=False)
+        if stoch_type == "categorical":
+            stoch_dim = stoch_categories * stoch_classes
+        self.feature_dim = deter_dim + stoch_dim
         self.action_dim = action_dim
         self.embedding_dim = embedding_dim
         self.deter_dim = deter_dim
@@ -60,23 +102,48 @@ class RSSM(nn.Module):
         self.prior_net = nn.Sequential(
             nn.Linear(deter_dim, hidden_dim),
             nn.ELU(),
-            nn.Linear(hidden_dim, 2 * stoch_dim),
+            nn.Linear(hidden_dim, 2 * stoch_dim if stoch_type == "gaussian" else stoch_dim),
         )
         self.posterior_net = nn.Sequential(
             nn.Linear(deter_dim + embedding_dim, hidden_dim),
             nn.ELU(),
-            nn.Linear(hidden_dim, 2 * stoch_dim),
+            nn.Linear(hidden_dim, 2 * stoch_dim if stoch_type == "gaussian" else stoch_dim),
         )
 
     def initial(self, batch_size: int, device: torch.device) -> RSSMState:
         zeros_deter = torch.zeros(batch_size, self.deter_dim, device=device)
         zeros_stoch = torch.zeros(batch_size, self.stoch_dim, device=device)
+        if self.stoch_type == "categorical":
+            return RSSMState(zeros_deter, zeros_stoch, logits=torch.zeros(
+                batch_size, self.stoch_categories, self.stoch_classes, device=device))
         return RSSMState(
             deter=zeros_deter,
             stoch=zeros_stoch,
             mean=zeros_stoch,
             std=torch.ones_like(zeros_stoch),
         )
+
+    initial_state = initial
+
+    def categorical_probs(self, logits):
+        probs = logits.float().softmax(dim=-1)
+        if self.unimix_ratio > 0:
+            probs = (1 - self.unimix_ratio) * probs + self.unimix_ratio / self.stoch_classes
+        return probs
+
+    def sample_categorical(self, logits, sample=True):
+        probs = self.categorical_probs(logits)
+        idx = torch.distributions.Categorical(probs=probs).sample() if sample else probs.argmax(-1)
+        one_hot = F.one_hot(idx, self.stoch_classes).to(probs.dtype)
+        # Parentheses make the forward correction exactly zero in floating point.
+        stoch = one_hot + (probs - probs.detach()) if sample else one_hot
+        return stoch.to(logits.dtype).flatten(-2)
+
+    @staticmethod
+    def kl_categorical(q_probs, p_probs):
+        q, p = q_probs.float(), p_probs.float()
+        tiny = torch.finfo(torch.float32).tiny
+        return (q * (q.clamp_min(tiny).log() - p.clamp_min(tiny).log())).sum((-1, -2)).clamp_min(0)
 
     def _stats(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         mean, raw_std = torch.chunk(tensor, 2, dim=-1)
@@ -92,10 +159,15 @@ class RSSM(nn.Module):
         gru_input = self.input_net(torch.cat([prev_state.stoch, action_one_hot], dim=-1))
         return self.gru(gru_input, prev_state.deter)
 
-    def prior(self, deter: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def prior(self, deter: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if self.stoch_type == "categorical":
+            return self.prior_net(deter).reshape(*deter.shape[:-1], self.stoch_categories, self.stoch_classes), None
         return self._stats(self.prior_net(deter))
 
-    def posterior(self, deter: torch.Tensor, embed: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def posterior(self, deter: torch.Tensor, embed: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if self.stoch_type == "categorical":
+            logits = self.posterior_net(torch.cat([deter, embed], dim=-1))
+            return logits.reshape(*deter.shape[:-1], self.stoch_categories, self.stoch_classes), None
         return self._stats(self.posterior_net(torch.cat([deter, embed], dim=-1)))
 
     @staticmethod
@@ -110,11 +182,15 @@ class RSSM(nn.Module):
         prev_action: torch.Tensor | None,
         embed: torch.Tensor,
         sample: bool = True,
-    ) -> tuple[RSSMState, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[RSSMState, tuple[torch.Tensor, torch.Tensor | None]]:
         if prev_action is None:
             deter = prev_state.deter
         else:
             deter = self._next_deter(prev_state, prev_action)
+        if self.stoch_type == "categorical":
+            prior_logits, _ = self.prior(deter)
+            logits, _ = self.posterior(deter, embed)
+            return RSSMState(deter, self.sample_categorical(logits, sample), logits=logits), (prior_logits, None)
         prior_mean, prior_std = self.prior(deter)
         post_mean, post_std = self.posterior(deter, embed)
         stoch = self.sample(post_mean, post_std, sample=sample)
@@ -126,8 +202,11 @@ class RSSM(nn.Module):
         prev_state: RSSMState,
         action: torch.Tensor,
         sample: bool = False,
-    ) -> tuple[RSSMState, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[RSSMState, tuple[torch.Tensor, torch.Tensor | None]]:
         deter = self._next_deter(prev_state, action)
+        if self.stoch_type == "categorical":
+            logits, _ = self.prior(deter)
+            return RSSMState(deter, self.sample_categorical(logits, sample), logits=logits), (logits, None)
         mean, std = self.prior(deter)
         stoch = self.sample(mean, std, sample=sample)
         state = RSSMState(deter=deter, stoch=stoch, mean=mean, std=std)

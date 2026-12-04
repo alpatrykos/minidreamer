@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-from minidreamer.models.rssm import RSSMState
+from minidreamer.models.rssm import RSSMState, stochastic_dim
 from minidreamer.models.world_model import WorldModel
 
 if TYPE_CHECKING:
@@ -197,30 +197,12 @@ def extract_start_states(
     else:
         candidate_states = states
 
-    deter = torch.stack([state.deter.detach() for state in candidate_states], dim=1)
-    stoch = torch.stack([state.stoch.detach() for state in candidate_states], dim=1)
-    mean = torch.stack([state.mean.detach() for state in candidate_states], dim=1)
-    std = torch.stack([state.std.detach() for state in candidate_states], dim=1)
-
-    flat_deter = deter.reshape(-1, deter.shape[-1])
-    flat_stoch = stoch.reshape(-1, stoch.shape[-1])
-    flat_mean = mean.reshape(-1, mean.shape[-1])
-    flat_std = std.reshape(-1, std.shape[-1])
-
+    stacked = RSSMState.stack([s.detach() for s in candidate_states], dim=1)
+    flat = stacked.map(lambda v: v.reshape(-1, *v.shape[2:]))
     if mask is not None:
-        valid = (mask.detach().reshape(-1) > 0.5)
-        if bool(valid.any().item()):
-            flat_deter = flat_deter[valid]
-            flat_stoch = flat_stoch[valid]
-            flat_mean = flat_mean[valid]
-            flat_std = flat_std[valid]
-        else:
-            # Degenerate fallback: use initial state from each sequence
-            flat_deter = states[0].deter.detach()
-            flat_stoch = states[0].stoch.detach()
-            flat_mean = states[0].mean.detach()
-            flat_std = states[0].std.detach()
-
+        valid = mask.detach().reshape(-1) > 0.5
+        flat = flat[valid] if bool(valid.any().item()) else states[0].detach()
+    flat_deter = flat.deter
     total_states = flat_deter.shape[0]
     if max_states is not None and max_states > 0 and total_states > max_states:
         if rng is not None:
@@ -231,17 +213,8 @@ def extract_start_states(
             )
         else:
             chosen = torch.randperm(total_states, device=flat_deter.device)[:max_states]
-        flat_deter = flat_deter[chosen]
-        flat_stoch = flat_stoch[chosen]
-        flat_mean = flat_mean[chosen]
-        flat_std = flat_std[chosen]
-
-    return RSSMState(
-        deter=flat_deter.detach(),
-        stoch=flat_stoch.detach(),
-        mean=flat_mean.detach(),
-        std=flat_std.detach(),
-    )
+        flat = flat[chosen]
+    return flat.detach()
 
 
 class DreamerActorCritic(nn.Module):
@@ -317,7 +290,7 @@ class DreamerActorCritic(nn.Module):
         model_cfg = config.get("model", {})
         ac_cfg = config.get("actor_critic", {})
         if feature_dim is None:
-            feature_dim = int(model_cfg["deter_dim"]) + int(model_cfg["stoch_dim"])
+            feature_dim = int(model_cfg["deter_dim"]) + stochastic_dim(model_cfg)
         return cls(
             feature_dim=feature_dim,
             action_dim=action_dim,
