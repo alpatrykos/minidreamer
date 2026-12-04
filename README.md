@@ -12,13 +12,13 @@ tags:
 
 # MiniDreamer
 
-MiniDreamer is a compact Dreamer / PlaNet-style model-based reinforcement learning codebase for `MiniGrid-FourRooms-v0` (and `MiniGrid-Empty-8x8-v0`) from partial `64×64` egocentric RGB observations. It learns a recurrent latent world model (CNN encoder, Gaussian RSSM, chroma-weighted decoder, reward and terminated-only done heads) and supports both **latent Discrete Actor-Critic** trained in 15-step imagination and **discrete CEM planning** in latent space.
+MiniDreamer is a compact DreamerV2/V3 / PlaNet-style model-based reinforcement learning codebase for `MiniGrid-FourRooms-v0` (and `MiniGrid-Empty-8x8-v0`) from partial `64×64` egocentric RGB observations. It learns a recurrent latent world model (CNN encoder, **Discrete `32×32` Categorical RSSM** with straight-through one-hot + unimix + KL balancing or Gaussian RSSM, chroma-weighted decoder, reward and terminated-only done heads) and supports both **latent Discrete Actor-Critic** trained in 15-step imagination and **discrete CEM planning** in latent space.
 
 The repository contains:
 
 - MiniGrid RGB environment wrappers (`full` 7-action and `restricted_3` navigation spaces) and bootstrap trajectory collection
 - Episode-aware replay buffer with reproducible train/val/test splits and randomized-offset positive sequence oversampling
-- CNN encoder, Gaussian RSSM, reward/done heads, and chroma-weighted RGB decoder
+- CNN encoder, **DreamerV2/V3 Discrete `32×32` Categorical RSSM** (`stoch_type: categorical`, straight-through one-hot, `1%` unimix, `0.8` KL balancing) & Gaussian RSSM, reward/done heads, and chroma-weighted RGB decoder
 - Latent `DiscreteActor` (unimix categorical) + EMA `ValueCritic` trained via imagined $\lambda$-returns (`src/train_dreamer.py`), including **Plan2Explore latent disagreement curiosity** and **decoupled dual-actor exploration** (`task_actor_critic` + `explorer_actor_critic` with unprivileged handoff)
 - Discrete CEM planner with termination-aware return scoring and world-model diagnostic suite (`src/minidreamer/diagnostics.py`)
 - Offline world-model trainer with resume support (`src/train_world_model_offline.py`) for controlled ablations on frozen replays
@@ -26,7 +26,7 @@ The repository contains:
 
 ## Headline Results (`MiniGrid-FourRooms-v0`, Full-7 Actions)
 
-Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed self-normalized rejection), and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
+Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed rejection), **Exp 5B-1 Discrete `32×32` Categorical RSSM 3-seed breakthrough**, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
 
 | Method | Training Env Steps | Eval Split (`N`, Seeds) | Win Rate | Mean Return | Notes |
 |:---|---:|:---|---:|---:|:---|
@@ -36,19 +36,20 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 | PPO Baseline | `100,000` | `N=100` (`0..99`, `s0`) | `14.0%` | `0.134` | Model-free baseline |
 | Exp 4 Coupled Plan2Explore (`latest`, Greedy/Stoch) | `100,052` | `N=100` (`0..99`, `s0`) | `0.0%` | `0.000` | Wireheaded (`V=1.88–2.20 > 1.0`) |
 | Dreamer Baseline `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`2 seeds: 0,1`)* | `35.8% ± 9.6%` / `37.0% ± 9.2%` | `0.271` / `0.269` | `~102–113 ms/ep` (CUDA) |
-| **Exp 4b Decoupled `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`47.2% ± 9.0%` / `48.5% ± 11.4%`** | **`0.351` / `0.342`** | **`+11.4` / `+11.5 pp` vs Base** (`2/2` matched seeds) |
-| **Exp 4b Decoupled Best Ckpt (Greedy)** | **`80k–95k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`51.5% ± 10.8%`** | **`0.373`** | **`+4.5 pp` vs Base** (`47.0%`); `exp4b_seed1 = 64.0%` |
-| *Exp 4b `V_task`-Gated Latest (Greedy, Diagnostic)* | *`100k`* | *Held-Out `N=200` (`seed=0` only)* | *`55.5%` (`111/200`)* | *`0.395`* | *`+14.5 pp` vs `41.0%` (`p=0.0001`); **rejected across 3 seeds** (see below)* |
+| Exp 4b Decoupled Gaussian `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`3 seeds: 0,1,2`) | `47.2% ± 9.0%` / `48.5% ± 11.4%` | `0.351` / `0.342` | `+11.4` / `+11.5 pp` vs Base |
+| Exp 4b Decoupled Gaussian Best Ckpt (Greedy / Stoch) | `80k–95k` | **Held-Out `N=200`** (`3 seeds: 0,1,2`) | `51.5% ± 10.8%` / `46.8% ± 8.4%` | `0.373` / `0.329` | `exp4b_seed1 = 64.0%` |
+| **Exp 5B-1 Discrete `32×32` `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`63.3% ± 14.2%` / `66.2% ± 12.1%`** | **`0.473` / `0.469`** | **`+16.2` / `+17.7 pp` vs 4b (`p ≤ 1.05e-11`)**; `seed 0 = 79.0%` |
+| **Exp 5B-1 Discrete `32×32` Best Ckpt (Greedy / Stoch)** | **`76k–100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`65.8% ± 11.4%` / `66.7% ± 11.4%`** | **`0.479` / `0.465`** | **`+14.3` / `+19.8 pp` vs 4b (`p ≤ 2.19e-10`)**; `92.0–93.5%` `succ\|gvis` |
 
-*\*Multi-seed values report `mean ± sample std (ddof=1)` on unseen held-out `seeds 100..299`; `baseline_seed2` is pending for an exact 3-vs-3 paired comparison.*
+*\*Multi-seed values report `mean ± sample std (ddof=1)` for standalone `task_actor_critic` on unseen held-out `seeds 100..299` (`N=600` pooled across 3 seeds for Exp 4b & Exp 5B-1; `baseline_seed2` pending).*
 
-- **Why Decoupling Matters (Exp 4 → Exp 4b):** Coupling positive-only z-scored Plan2Explore bonuses into a single Actor-Critic inflated imagined critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins despite `60–74%` goal visibility). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0` across all 3 seeds) and a quarantined `explorer_actor_critic` (`70.0% ± 3.6%` held-out `gvis`) with unprivileged 40% `[20, 50]` handoff lifted unbiased `latest` held-out win rates by **`+11.4–11.5 pp`** (`47.2%` greedy / `48.5%` stoch) and peaked at **`64.0%`** on `exp4b_seed1` (`best` greedy).
-- **Test-Time Gating Rejected Across 3 Seeds:** Zero-shot 3-seed held-out follow-up (`N=600` pooled, locked on `seed=0` dev) rejected explorer-first self-normalized gating as a general wrapper — the best gate (`unlabeled_quantile`, `q*=0.50`) reached `50.8% ± 4.2%` on `latest` (`p=0.101`) but regressed to `45.2% ± 8.4%` on `best` (`-6.3 pp`, `p=0.0018`) by hurting strong `exp4b_seed1` (`-10.0` to `-11.5 pp`) via mid-approach flip-backs; only the standalone Exp 4b decoupled training gain holds across seeds ([results.md](results.md)).
-- **3× GPU-Packed RunPod Economics:** Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed in **`99.3 min`** for **`$1.47` total (`$0.49 / run`**, `3.08×` cheaper than `$1.51` single-job) while retaining **`98%`** of single-job Exp 4b update throughput (`4.31–4.33 ups`).
+- **Exp 5B-1 Breakthrough (Discrete `32×32` Categorical RSSM):** Swapping only the 32-d Gaussian latent for DreamerV2/V3 `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing jumped 3-seed unseen held-out success (`N=600` pooled) by **`+16.2 pp` (`latest` greedy, `63.3%`, `p=1.05e-11`)**, **`+17.7 pp` (`latest` stoch, `66.2%`, `p=5.13e-14`)**, **`+14.3 pp` (`best` greedy, `65.8%`, `p=2.19e-10`)**, and **`+19.8 pp` (`best` stoch, `66.7%`, `p=8.57e-19`)**, with **`seed 0` reaching `79.0%` (`158/200`)**. Pixel recon MSE dropped **`2.76×`** (`0.00071` vs `0.00196`) and goal conversion (`succ|gvis`) hit **`92.0%–93.5%`** across all 3 seeds with `0` NaNs across `60,250` updates. *Caveat:* cross-seed std widened (`±14.2%` latest greedy) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), motivating **Exp 5B-2** (LayerNorm/RMSNorm + DreamerV3 Symlog Two-Hot critic).
+- **Why Decoupling Matters (Exp 4 → Exp 4b) & Rejected Test-Time Gating:** Coupling positive-only z-scored Plan2Explore bonuses into one Actor-Critic inflated critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0`) and a quarantined `explorer_actor_critic` with unprivileged `40%` `[20, 50]` handoff eliminated wireheading and lifted held-out `latest` performance by **`+11.4–11.5 pp`**. Zero-shot 3-seed self-normalized test-time gating was subsequently rejected as a general wrapper (`-6.3` to `-13.2 pp` on `best`, [results.md](results.md)).
+- **3× GPU-Packed RunPod Economics:** Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed Exp 4b in **`99.3 min`** for **`$1.47` (`$0.49/run`)** at `4.32 ups` and Exp 5B-1 (`15.51M` vs `6.12M` params) in **`109.9 min`** for **`$1.63` (`$0.54/run`)** at **`3.99 ups`** (`92.4%` throughput retention).
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
 
-*(Note: the hatched `55.5%` `Exp 4b V_task-Gate*` bar is a `seed=0`-only `latest` diagnostic; 3-seed zero-shot self-normalized gating was rejected as a general wrapper — see [results.md](results.md).)*
+![Exp 5B-1 Discrete 32×32 Categorical RSSM Breakthrough](plots/dreamer_exp5b1_discrete_rssm.png)
 
 ![Exp 4 Wireheading Diagnosis and Exp 4b Multi-Seed Confirmation](plots/dreamer_exp4_vs_exp4b_diagnosis.png)
 
@@ -91,16 +92,22 @@ PYTHONPATH=src python3.11 src/train_dreamer.py \
 ```
 
 ```bash
+# Exp 5B-1 (Best): Discrete 32×32 Categorical RSSM + Decoupled Plan2Explore
+PYTHONPATH=src python3.11 src/train_dreamer.py \
+  --config configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml \
+  --output-dir artifacts/dreamer_fourrooms_exp5b1 \
+  --device cuda
+
+# Exp 4b: Gaussian 32-d Decoupled Dual-Actor Plan2Explore
+PYTHONPATH=src python3.11 src/train_dreamer.py \
+  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
+  --output-dir artifacts/dreamer_fourrooms_exp4b \
+  --device cuda
+
 # Baseline online MiniDreamer on FourRooms
 PYTHONPATH=src python3.11 src/train_dreamer.py \
   --config configs/dreamer/fourrooms_dreamer.yaml \
   --output-dir artifacts/dreamer_fourrooms \
-  --device cuda
-
-# Exp 4b: Decoupled Dual-Actor Plan2Explore on FourRooms
-PYTHONPATH=src python3.11 src/train_dreamer.py \
-  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
-  --output-dir artifacts/dreamer_fourrooms_exp4b \
   --device cuda
 ```
 
@@ -130,15 +137,15 @@ RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
   --output-dir artifacts/dreamer_fourrooms_exp4b_runpod
 
-# Pack 3 concurrent seeded runs onto ONE RTX 4090 pod (~$0.49/run)
+# Pack 3 concurrent Exp 5B-1 (Discrete 32×32 RSSM) seeds onto ONE RTX 4090 pod (~$0.54/run, $1.63 total)
 RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --remote-config configs/remote/runpod_dreamer.yaml \
-  --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
+  --config configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml \
   --seeds 0,1,2 \
   --threads-per-job 4 \
-  --output-dir artifacts/dreamer_fourrooms_exp4b_3seed
+  --output-dir artifacts/dreamer_fourrooms_exp5b1_3seed_runpod
 
-# Or pack heterogeneous name:config:seed jobs onto ONE pod
+# Or pack heterogeneous name:config:seed jobs onto ONE pod (~$0.49/run for Exp 4b)
 RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --remote-config configs/remote/runpod_dreamer.yaml \
   --job exp4b_seed1:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:1 \

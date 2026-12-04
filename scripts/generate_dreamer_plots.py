@@ -37,36 +37,60 @@ HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = {
     "latest_greedy": {
         "baseline": [29.0, 42.5],        # seeds 0, 1 (seed 2 pending)
         "exp4b": [41.0, 57.5, 43.0],     # seeds 0, 1, 2
+        "exp5b1": [79.0, 51.5, 59.5],    # seeds 0, 1, 2
     },
     "latest_stoch": {
         "baseline": [30.5, 43.5],        # seeds 0, 1
         "exp4b": [40.0, 61.5, 44.0],     # seeds 0, 1, 2
+        "exp5b1": [79.0, 55.0, 64.5],    # seeds 0, 1, 2
     },
     "best_greedy": {
         "baseline": [36.5, 57.5],        # seeds 0, 1
         "exp4b": [45.0, 64.0, 45.5],     # seeds 0, 1, 2
+        "exp5b1": [79.0, 59.0, 59.5],    # seeds 0, 1, 2
     },
     "best_stoch": {
         "baseline": [37.0, 48.0],        # seeds 0, 1
         "exp4b": [43.0, 56.5, 41.0],     # seeds 0, 1, 2
+        "exp5b1": [79.0, 56.5, 64.5],    # seeds 0, 1, 2
     },
 }
 
 HELDOUT_N200_MEAN_RETURNS: dict[str, dict[str, list[float]]] = {
     "latest_greedy": {
         "baseline": [0.2218, 0.3205],
-        "exp4b": [0.3154, 0.4207, 0.3162],
+        "exp4b": [0.3154, 0.4207, 0.3161],
+        "exp5b1": [0.5435, 0.4110, 0.4652],
     },
     "best_greedy": {
         "baseline": [0.2634, 0.3864],
         "exp4b": [0.3338, 0.4433, 0.3415],
+        "exp5b1": [0.5435, 0.4280, 0.4652],
     },
 }
 
-# Verified $0.00 unprivileged V_task-gated switching diagnostic on seed=0, held-out N=200
-# (latest greedy, stepwise threshold V >= 0.7875 locked on dev seeds 0..99).
-VGATE_SEED0_LATEST_GREEDY_WIN = 55.5     # 111/200 (McNemar p=0.0001 vs 41.0% standalone)
-VGATE_SEED0_LATEST_GREEDY_RET = 0.3952
+# Exact pooled N=600 (3 seeds x 200 unseen episodes) McNemar p-values: Exp 5B-1 vs Exp 4b.
+EXP5B1_VS_EXP4B_MCNEMAR_P: dict[str, float] = {
+    "latest_greedy": 1.05e-11,
+    "latest_stoch": 5.13e-14,
+    "best_greedy": 2.19e-10,
+    "best_stoch": 8.57e-19,
+}
+
+# Verified unseen held-out N=200 (seeds 100..299) decomposition: (gvis %, exact succ|gvis %).
+HELDOUT_N200_DECOMP_LATEST_GREEDY: dict[str, list[tuple[float, float]]] = {
+    "exp4b": [
+        (53.0, 82 / 106 * 100.0),
+        (71.0, 115 / 142 * 100.0),
+        (63.0, 86 / 126 * 100.0),
+    ],
+    "exp5b1": [
+        (84.0, 158 / 168 * 100.0),
+        (57.0, 103 / 114 * 100.0),
+        (65.0, 119 / 130 * 100.0),
+    ],
+}
+EXP5B1_SEED1_BEST_GREEDY_DECOMP: tuple[float, float] = (70.5, 118 / 141 * 100.0)  # 75.6k ckpt (59.0% win)
 
 
 def _load_json(path: Path) -> dict:
@@ -251,10 +275,14 @@ def generate_method_comparison() -> Path:
     base_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["baseline"]
     exp4b_latest_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["exp4b"]
     exp4b_best_ho_wins = HELDOUT_N200_WIN_RATES["best_greedy"]["exp4b"]
+    exp5b1_latest_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["exp5b1"]
+    exp5b1_best_ho_wins = HELDOUT_N200_WIN_RATES["best_greedy"]["exp5b1"]
 
     base_ho_rets = HELDOUT_N200_MEAN_RETURNS["latest_greedy"]["baseline"]
     exp4b_latest_ho_rets = HELDOUT_N200_MEAN_RETURNS["latest_greedy"]["exp4b"]
     exp4b_best_ho_rets = HELDOUT_N200_MEAN_RETURNS["best_greedy"]["exp4b"]
+    exp5b1_latest_ho_rets = HELDOUT_N200_MEAN_RETURNS["latest_greedy"]["exp5b1"]
+    exp5b1_best_ho_rets = HELDOUT_N200_MEAN_RETURNS["best_greedy"]["exp5b1"]
 
     methods = [
         "Random\n(1s, N=100)",
@@ -265,7 +293,8 @@ def generate_method_comparison() -> Path:
         "Dreamer Base\nLatest\n(2s, HO 200)",
         "Exp 4b\nLatest\n(3s, HO 200)",
         "Exp 4b\nBest Ckpt\n(3s, HO 200)",
-        "Exp 4b\nV_task-Gate*\n(s0, HO 200)",
+        "Exp 5B-1\nCat. Latest\n(3s, HO 200)",
+        "Exp 5B-1\nCat. Best\n(3s, HO 200)",
     ]
     win_rates = [
         baseline_eval["random"]["success_rate"] * 100.0,
@@ -276,7 +305,20 @@ def generate_method_comparison() -> Path:
         float(np.mean(base_ho_wins)),
         float(np.mean(exp4b_latest_ho_wins)),
         float(np.mean(exp4b_best_ho_wins)),
-        VGATE_SEED0_LATEST_GREEDY_WIN,
+        float(np.mean(exp5b1_latest_ho_wins)),
+        float(np.mean(exp5b1_best_ho_wins)),
+    ]
+    win_stds = [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        float(np.std(base_ho_wins, ddof=1)),
+        float(np.std(exp4b_latest_ho_wins, ddof=1)),
+        float(np.std(exp4b_best_ho_wins, ddof=1)),
+        float(np.std(exp5b1_latest_ho_wins, ddof=1)),
+        float(np.std(exp5b1_best_ho_wins, ddof=1)),
     ]
     mean_returns = [
         baseline_eval["random"]["mean_return"],
@@ -287,7 +329,20 @@ def generate_method_comparison() -> Path:
         float(np.mean(base_ho_rets)),
         float(np.mean(exp4b_latest_ho_rets)),
         float(np.mean(exp4b_best_ho_rets)),
-        VGATE_SEED0_LATEST_GREEDY_RET,
+        float(np.mean(exp5b1_latest_ho_rets)),
+        float(np.mean(exp5b1_best_ho_rets)),
+    ]
+    ret_stds = [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        float(np.std(base_ho_rets, ddof=1)),
+        float(np.std(exp4b_latest_ho_rets, ddof=1)),
+        float(np.std(exp4b_best_ho_rets, ddof=1)),
+        float(np.std(exp5b1_latest_ho_rets, ddof=1)),
+        float(np.std(exp5b1_best_ho_rets, ddof=1)),
     ]
     colors = [
         "#94a3b8",  # Random
@@ -296,20 +351,25 @@ def generate_method_comparison() -> Path:
         "#7c3aed",  # PPO 100k
         "#dc2626",  # Exp 4 wireheaded
         "#ea580c",  # Dreamer Baseline (2s, HO 200)
-        "#2563eb",  # Exp 4b Latest (3s, HO 200)
-        "#15803d",  # Exp 4b Best (3s, HO 200)
-        "#0d9488",  # Exp 4b V_task-Gate* (s0 diag, HO 200)
+        "#3b82f6",  # Exp 4b Latest (3s, HO 200)
+        "#1d4ed8",  # Exp 4b Best (3s, HO 200)
+        "#10b981",  # Exp 5B-1 Latest (3s, HO 200)
+        "#047857",  # Exp 5B-1 Best (3s, HO 200)
     ]
 
     seed_dots_win: dict[int, list[tuple[int, float]]] = {
         5: list(enumerate(base_ho_wins)),
         6: list(enumerate(exp4b_latest_ho_wins)),
         7: list(enumerate(exp4b_best_ho_wins)),
+        8: list(enumerate(exp5b1_latest_ho_wins)),
+        9: list(enumerate(exp5b1_best_ho_wins)),
     }
     seed_dots_ret: dict[int, list[tuple[int, float]]] = {
         5: list(enumerate(base_ho_rets)),
         6: list(enumerate(exp4b_latest_ho_rets)),
         7: list(enumerate(exp4b_best_ho_rets)),
+        8: list(enumerate(exp5b1_latest_ho_rets)),
+        9: list(enumerate(exp5b1_best_ho_rets)),
     }
     seed_styles = {
         0: ("o", "#0f172a", "Seed 0"),
@@ -317,16 +377,17 @@ def generate_method_comparison() -> Path:
         2: ("^", "#f43f5e", "Seed 2"),
     }
     seed_offsets = {
-        2: [-0.11, 0.11],
-        3: [-0.15, 0.0, 0.15],
+        2: [-0.14, 0.14],
+        3: [-0.19, 0.0, 0.19],
     }
 
     x = np.arange(len(methods))
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.0, 5.9))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.8, 6.2))
 
     def _draw_panel(
         ax: plt.Axes,
         values: list[float],
+        stds: list[float],
         seed_dots: dict[int, list[tuple[int, float]]],
         title: str,
         ylabel: str,
@@ -338,38 +399,51 @@ def generate_method_comparison() -> Path:
             x,
             values,
             color=colors,
-            width=0.64,
+            width=0.66,
             edgecolor="#1e293b",
-            linewidth=0.6,
+            linewidth=0.65,
             zorder=2,
         )
-        # Hatch the single-seed diagnostic bar so it stands out visually
-        bars[8].set_hatch("///")
-        bars[8].set_edgecolor("#134e4a")
+
+        # Sample-std (ddof=1) error bars on multi-seed bars
+        for idx, sd in enumerate(stds):
+            if sd > 0.0:
+                ax.errorbar(
+                    [idx],
+                    [values[idx]],
+                    yerr=[sd],
+                    fmt="none",
+                    ecolor="#1e293b",
+                    elinewidth=1.25,
+                    capsize=3.5,
+                    capthick=1.1,
+                    alpha=0.85,
+                    zorder=3,
+                )
 
         # Vertical split divider between standard s0 evals and unseen held-out N=200
         ax.axvline(4.5, color="#94a3b8", linestyle="--", linewidth=1.1, zorder=1)
         ax.text(
             2.0,
-            ylim_top * 0.945,
+            ylim_top * 0.955,
             "Standard Eval (seed=0, N=50 / 100)",
             ha="center",
             va="top",
-            fontsize=8.3,
+            fontsize=8.2,
             fontweight="bold",
             color="#475569",
             bbox={"boxstyle": "round,pad=0.22", "fc": "#f8fafc", "ec": "#cbd5e1", "lw": 0.7},
         )
         ax.text(
-            6.75,
-            ylim_top * 0.945,
-            "Unseen Held-Out N=200 (seeds 100..299, Greedy)",
+            7.05,
+            ylim_top * 0.955,
+            "Unseen Held-Out N=200 (seeds 100..299, Greedy, ±1 SD)",
             ha="center",
             va="top",
-            fontsize=8.3,
+            fontsize=7.8,
             fontweight="bold",
             color="#0f172a",
-            bbox={"boxstyle": "round,pad=0.22", "fc": "#eff6ff", "ec": "#93c5fd", "lw": 0.7},
+            bbox={"boxstyle": "round,pad=0.20", "fc": "#ecfdf5", "ec": "#6ee7b7", "lw": 0.75},
         )
 
         # Plot individual seed markers for multi-seed bars
@@ -382,7 +456,7 @@ def generate_method_comparison() -> Path:
                     [idx + dx],
                     [yval],
                     marker=marker,
-                    s=46,
+                    s=44,
                     color=mcolor,
                     edgecolor="#0f172a",
                     linewidth=0.85,
@@ -391,7 +465,7 @@ def generate_method_comparison() -> Path:
                 )
                 seen_labels.add(mlabel)
 
-        # Annotate bar values without colliding with overlaid seed dots
+        # Annotate bar values without colliding with overlaid seed dots or error bars
         for idx, (bar, val) in enumerate(zip(bars, values)):
             cx = bar.get_x() + bar.get_width() / 2.0
             if idx == 4:
@@ -403,81 +477,96 @@ def generate_method_comparison() -> Path:
                     label_txt,
                     ha="center",
                     va="bottom",
-                    fontsize=7.6,
+                    fontsize=7.5,
                     fontweight="bold",
                     color="#b91c1c",
                     linespacing=1.05,
                 )
             elif idx in seed_dots:
-                # Place mean label cleanly inside the lower-middle of the bar,
-                # well below the lowest per-seed dot (29.0% / 0.222) so bar mean
-                # and individual seed markers are completely unambiguous.
-                label_y = 13.5 if is_win_panel else 0.095
+                # Place mean label cleanly inside the lower portion of the bar,
+                # strictly below all error-bar lower caps and individual seed dots.
+                label_y = 12.5 if is_win_panel else 0.095
                 ax.text(
                     cx,
                     label_y,
                     f"mean\n{fmt_fn(val)}",
                     ha="center",
                     va="center",
-                    fontsize=8.1,
+                    fontsize=7.9,
                     fontweight="bold",
                     color="#ffffff",
                     linespacing=1.15,
                     zorder=4,
                 )
             else:
-                pad = ylim_top * 0.018
+                pad = ylim_top * 0.016
                 ax.text(
                     cx,
                     val + pad,
                     fmt_fn(val),
                     ha="center",
                     va="bottom",
-                    fontsize=8.6,
+                    fontsize=8.4,
                     fontweight="bold",
                     color="#0f172a",
                 )
 
+        # Highlight Exp 5B-1 breakthrough delta above Latest (idx 8)
+        if is_win_panel:
+            ax.annotate(
+                "Exp 5B-1: +16.2 pp vs 4b\n(seed 0 peak: 79.0%)",
+                xy=(8 - 0.19, 79.0),
+                xytext=(5.75, 81.8),
+                fontsize=7.9,
+                fontweight="bold",
+                color="#065f46",
+                arrowprops={"arrowstyle": "->", "color": "#047857", "lw": 1.05},
+                bbox={"boxstyle": "round,pad=0.24", "fc": "#ecfdf5", "ec": "#34d399", "lw": 0.85},
+                zorder=6,
+            )
+
         ax.set_title(title, pad=8)
         ax.set_ylabel(ylabel)
         ax.set_xticks(x)
-        ax.set_xticklabels(methods, fontsize=7.6)
+        ax.set_xticklabels(methods, fontsize=7.2)
         ax.set_ylim(0, ylim_top)
         ax.grid(True, axis="y", alpha=0.65)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.legend(
             loc="upper left",
-            bbox_to_anchor=(0.01, 0.85),
-            fontsize=8.0,
+            bbox_to_anchor=(0.01, 0.86),
+            fontsize=7.9,
             title="Per-Seed Points",
-            title_fontsize=8.0,
+            title_fontsize=7.9,
         )
 
     _draw_panel(
         ax1,
         win_rates,
+        win_stds,
         seed_dots_win,
         title="Success Rate (%)",
         ylabel="Win Rate (%)",
-        ylim_top=76.0,
+        ylim_top=98.0,
         fmt_fn=lambda v: f"{v:.1f}%" if v >= 35.0 else f"{v:.0f}%",
         is_win_panel=True,
     )
     _draw_panel(
         ax2,
         mean_returns,
+        ret_stds,
         seed_dots_ret,
         title="Mean Episode Return",
         ylabel="Mean Return",
-        ylim_top=0.54,
+        ylim_top=0.68,
         fmt_fn=lambda v: f"{v:.3f}",
         is_win_panel=False,
     )
 
     fig.suptitle(
-        "MiniGrid-FourRooms-v0 (Full-7 Actions): Full Progression from Frozen Baseline to Exp 4b",
-        fontsize=13.2,
+        "MiniGrid-FourRooms-v0 (Full-7 Actions): Full Progression from Frozen Baseline to Exp 5B-1 (32×32 Discrete RSSM)",
+        fontsize=13.0,
         fontweight="bold",
         y=0.98,
     )
@@ -485,11 +574,11 @@ def generate_method_comparison() -> Path:
         0.5,
         0.012,
         "Left of divider: clean seed=0 evals (N=100, seeds 0..99; N=50 for Exp 3 CEM). "
-        "Right of divider: unseen held-out N=200 (seeds 100..299, greedy); bars show cross-seed mean with per-seed dots (Base: seeds 0,1; Exp 4b: seeds 0,1,2).\n"
-        "*Exp 4b V_task-Gate (55.5%, return 0.395) is a single-seed (seed=0) $0.00 diagnostic on dreamer_latest.pt (McNemar p=0.0001 vs 41.0% standalone; best.pt fragility noted in results.md).",
+        "Right of divider: standalone task actor on unseen held-out N=200 (seeds 100..299, greedy); bars show cross-seed mean ± 1 sample SD (ddof=1) with per-seed dots.\n"
+        "Base: 2 seeds (0, 1); Exp 4b & Exp 5B-1: 3 seeds (0, 1, 2; N=600 pooled). Exp 5B-1 clears Exp 4b by +16.2 pp (latest, p=1.05e-11) and +14.3 pp (best, p=2.19e-10).",
         ha="center",
         va="bottom",
-        fontsize=8.0,
+        fontsize=7.9,
         color="#475569",
         linespacing=1.3,
     )
@@ -902,6 +991,428 @@ def generate_reconstruction_examples() -> Path:
     return out_path
 
 
+def generate_exp5b1_discrete_rssm() -> Path:
+    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(16.2, 6.3))
+
+    # --- Left Panel: Exact 3-vs-3 Held-Out N=200 (N=600 Pooled) Exp 4b vs Exp 5B-1 ---
+    groups = [
+        ("latest_greedy", "Latest\nGreedy"),
+        ("latest_stoch", "Latest\nStoch"),
+        ("best_greedy", "Best\nGreedy"),
+        ("best_stoch", "Best\nStoch"),
+    ]
+    exp4b_means = [float(np.mean(HELDOUT_N200_WIN_RATES[k]["exp4b"])) for k, _ in groups]
+    exp4b_stds = [float(np.std(HELDOUT_N200_WIN_RATES[k]["exp4b"], ddof=1)) for k, _ in groups]
+    exp5b1_means = [float(np.mean(HELDOUT_N200_WIN_RATES[k]["exp5b1"])) for k, _ in groups]
+    exp5b1_stds = [float(np.std(HELDOUT_N200_WIN_RATES[k]["exp5b1"], ddof=1)) for k, _ in groups]
+
+    gx = np.arange(len(groups))
+    width = 0.36
+
+    bars_4b = ax_l.bar(
+        gx - width / 2,
+        exp4b_means,
+        width=width,
+        color="#2563eb",
+        edgecolor="#1e293b",
+        linewidth=0.65,
+        label="Exp 4b: Gaussian 32-d (3 seeds)",
+        zorder=2,
+    )
+    bars_5b = ax_l.bar(
+        gx + width / 2,
+        exp5b1_means,
+        width=width,
+        color="#059669",
+        edgecolor="#1e293b",
+        linewidth=0.65,
+        label="Exp 5B-1: Discrete 32×32 Cat. (3 seeds)",
+        zorder=2,
+    )
+
+    # ±1 sample SD error bars
+    ax_l.errorbar(
+        gx - width / 2,
+        exp4b_means,
+        yerr=exp4b_stds,
+        fmt="none",
+        ecolor="#1e293b",
+        elinewidth=1.2,
+        capsize=3.2,
+        capthick=1.05,
+        alpha=0.82,
+        zorder=3,
+    )
+    ax_l.errorbar(
+        gx + width / 2,
+        exp5b1_means,
+        yerr=exp5b1_stds,
+        fmt="none",
+        ecolor="#1e293b",
+        elinewidth=1.2,
+        capsize=3.2,
+        capthick=1.05,
+        alpha=0.82,
+        zorder=3,
+    )
+
+    seed_styles = {
+        0: ("o", "#0f172a", "Seed 0"),
+        1: ("D", "#facc15", "Seed 1"),
+        2: ("^", "#f43f5e", "Seed 2"),
+    }
+    seen_labels: set[str] = set()
+    for i, (key, _) in enumerate(groups):
+        v4 = HELDOUT_N200_WIN_RATES[key]["exp4b"]
+        v5 = HELDOUT_N200_WIN_RATES[key]["exp5b1"]
+
+        for s_idx, (val, dx) in enumerate(zip(v4, [-0.10, 0.0, 0.10])):
+            marker, mcolor, mlabel = seed_styles[s_idx]
+            ax_l.scatter(
+                [gx[i] - width / 2 + dx],
+                [val],
+                marker=marker,
+                s=48,
+                color=mcolor,
+                edgecolor="#0f172a",
+                linewidth=0.85,
+                zorder=5,
+                label=mlabel if mlabel not in seen_labels else None,
+            )
+            seen_labels.add(mlabel)
+
+        for s_idx, (val, dx) in enumerate(zip(v5, [-0.10, 0.0, 0.10])):
+            marker, mcolor, mlabel = seed_styles[s_idx]
+            ax_l.scatter(
+                [gx[i] + width / 2 + dx],
+                [val],
+                marker=marker,
+                s=48,
+                color=mcolor,
+                edgecolor="#0f172a",
+                linewidth=0.85,
+                zorder=5,
+                label=mlabel if mlabel not in seen_labels else None,
+            )
+            seen_labels.add(mlabel)
+
+        # Bar mean labels inside lower portion of bars (strictly below all dots & error caps)
+        ax_l.text(
+            bars_4b[i].get_x() + bars_4b[i].get_width() / 2.0,
+            16.5,
+            f"mean\n{exp4b_means[i]:.1f}%",
+            ha="center",
+            va="center",
+            fontsize=8.1,
+            fontweight="bold",
+            color="#ffffff",
+            linespacing=1.15,
+            zorder=4,
+        )
+        ax_l.text(
+            bars_5b[i].get_x() + bars_5b[i].get_width() / 2.0,
+            16.5,
+            f"mean\n{exp5b1_means[i]:.1f}%",
+            ha="center",
+            va="center",
+            fontsize=8.1,
+            fontweight="bold",
+            color="#ffffff",
+            linespacing=1.15,
+            zorder=4,
+        )
+
+        # Delta + exact pooled N=600 McNemar p-value badge above 79.0% dots
+        delta_pp = exp5b1_means[i] - exp4b_means[i]
+        pval = EXP5B1_VS_EXP4B_MCNEMAR_P[key]
+        ax_l.text(
+            gx[i],
+            83.5,
+            f"+{delta_pp:.1f} pp\np = {pval:.2e}",
+            ha="center",
+            va="bottom",
+            fontsize=7.8,
+            fontweight="bold",
+            color="#065f46",
+            linespacing=1.15,
+            bbox={"boxstyle": "round,pad=0.25", "fc": "#ecfdf5", "ec": "#34d399", "lw": 0.85},
+            zorder=6,
+        )
+
+    ax_l.set_title("A. Exact 3-vs-3 Held-Out N=200 (N=600 Pooled): Exp 4b vs. Exp 5B-1", pad=8)
+    ax_l.set_ylabel("Held-Out Success Rate (%)")
+    ax_l.set_xticks(gx)
+    ax_l.set_xticklabels([lbl for _, lbl in groups], fontsize=9.2)
+    ax_l.set_ylim(0, 110)
+    ax_l.grid(True, axis="y", alpha=0.6)
+    ax_l.spines["top"].set_visible(False)
+    ax_l.spines["right"].set_visible(False)
+    ax_l.legend(loc="upper center", ncol=2, fontsize=7.9, columnspacing=1.2)
+
+    # --- Right Panel: Mechanistic Decomposition (gvis vs. succ|gvis, iso-success contours) ---
+    xg = np.linspace(48.0, 92.0, 200)
+    yg = np.linspace(62.0, 102.0, 200)
+    XX, YY = np.meshgrid(xg, yg)
+    ZZ = (XX * YY) / 100.0
+    contour_levels = [35, 45, 55, 65, 75, 85]
+    cs = ax_r.contour(
+        XX,
+        YY,
+        ZZ,
+        levels=contour_levels,
+        colors="#cbd5e1",
+        linestyles="--",
+        linewidths=0.9,
+        zorder=1,
+    )
+    ax_r.clabel(
+        cs,
+        fmt=lambda v: f"{int(v)}% win",
+        inline=True,
+        fontsize=7.4,
+        colors="#64748b",
+        manual=[(53.5, 65.5), (60.0, 75.0), (74.5, 73.8), (82.5, 78.8), (87.0, 86.2), (88.5, 96.0)],
+    )
+
+    # Highlight near-ceiling conversion zone for Exp 5B-1
+    ax_r.axhspan(90.0, 96.5, color="#d1fae5", alpha=0.55, zorder=0)
+    ax_r.text(
+        49.0,
+        95.6,
+        "Near-Ceiling Zone\n(92.0% gr / 93.5% st)",
+        ha="left",
+        va="top",
+        fontsize=7.4,
+        fontweight="bold",
+        color="#065f46",
+        linespacing=1.15,
+        zorder=2,
+    )
+
+    pts_4b = HELDOUT_N200_DECOMP_LATEST_GREEDY["exp4b"]
+    pts_5b = HELDOUT_N200_DECOMP_LATEST_GREEDY["exp5b1"]
+
+    # Matched-seed transition arrows (Exp 4b -> Exp 5B-1, latest greedy)
+    for s_idx, ((x4, y4), (x5, y5)) in enumerate(zip(pts_4b, pts_5b)):
+        arrow_color = "#059669" if s_idx != 1 else "#d97706"
+        ax_r.annotate(
+            "",
+            xy=(x5, y5),
+            xytext=(x4, y4),
+            arrowprops={
+                "arrowstyle": "->,head_width=0.28,head_length=0.45",
+                "color": arrow_color,
+                "lw": 1.6,
+                "alpha": 0.78,
+                "shrinkA": 7,
+                "shrinkB": 8,
+            },
+            zorder=3,
+        )
+
+    # Seed 1 best (75.6k) -> latest (100k) late-training gvis drift arrow
+    s1b_x, s1b_y = EXP5B1_SEED1_BEST_GREEDY_DECOMP
+    s1l_x, s1l_y = pts_5b[1]
+    ax_r.scatter(
+        [s1b_x],
+        [s1b_y],
+        marker="D",
+        s=58,
+        facecolors="#fef3c7",
+        edgecolors="#b45309",
+        linewidths=1.2,
+        zorder=4,
+        label="5B-1 s1 Best (75.6k: 59.0%)",
+    )
+    ax_r.annotate(
+        "",
+        xy=(s1l_x, s1l_y),
+        xytext=(s1b_x, s1b_y),
+        arrowprops={
+            "arrowstyle": "->,head_width=0.25,head_length=0.4",
+            "color": "#b45309",
+            "lw": 1.35,
+            "ls": ":",
+            "shrinkA": 6,
+            "shrinkB": 7,
+        },
+        zorder=4,
+    )
+
+    # Plot Exp 4b and Exp 5B-1 seed points
+    for s_idx, (x4, y4) in enumerate(pts_4b):
+        marker, _, _ = seed_styles[s_idx]
+        ax_r.scatter(
+            [x4],
+            [y4],
+            marker=marker,
+            s=72,
+            facecolors="#93c5fd",
+            edgecolors="#1d4ed8",
+            linewidths=1.35,
+            zorder=5,
+            label="Exp 4b Seeds (s0 ●, s1 ◆, s2 ▲)" if s_idx == 0 else None,
+        )
+    for s_idx, (x5, y5) in enumerate(pts_5b):
+        marker, _, _ = seed_styles[s_idx]
+        ax_r.scatter(
+            [x5],
+            [y5],
+            marker=marker,
+            s=86,
+            facecolors="#059669",
+            edgecolors="#0f172a",
+            linewidths=1.1,
+            zorder=6,
+            label="Exp 5B-1 Seeds (s0 ●, s1 ◆, s2 ▲)" if s_idx == 0 else None,
+        )
+
+    # Group means as bold stars
+    m4_x, m4_y = float(np.mean([p[0] for p in pts_4b])), float(np.mean([p[1] for p in pts_4b]))
+    m5_x, m5_y = float(np.mean([p[0] for p in pts_5b])), float(np.mean([p[1] for p in pts_5b]))
+    ax_r.scatter(
+        [m4_x],
+        [m4_y],
+        marker="*",
+        s=195,
+        color="#1d4ed8",
+        edgecolor="#ffffff",
+        linewidth=0.8,
+        zorder=7,
+        label=f"Exp 4b Mean ({m4_x:.1f}%, {m4_y:.1f}%)",
+    )
+    ax_r.scatter(
+        [m5_x],
+        [m5_y],
+        marker="*",
+        s=215,
+        color="#047857",
+        edgecolor="#ffffff",
+        linewidth=0.8,
+        zorder=7,
+        label=f"Exp 5B-1 Mean ({m5_x:.1f}%, {m5_y:.1f}%)",
+    )
+
+    # Clean non-overlapping text callouts on key seeds
+    ax_r.annotate(
+        "5B-1 s0: 79.0% win\n(84.0% gvis, 94.0% conv)",
+        xy=(84.0, 94.0),
+        xytext=(90.8, 98.8),
+        ha="right",
+        fontsize=7.7,
+        fontweight="bold",
+        color="#065f46",
+        arrowprops={"arrowstyle": "->", "color": "#047857", "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#ecfdf5", "ec": "#34d399", "lw": 0.8},
+        zorder=8,
+    )
+    ax_r.annotate(
+        "5B-1 s1 late gvis drift\n(70.5% → 57.0% gvis;\nconv rose 83.7% → 90.4%)",
+        xy=(57.0, 90.4),
+        xytext=(49.0, 81.2),
+        fontsize=7.5,
+        fontweight="bold",
+        color="#92400e",
+        linespacing=1.15,
+        arrowprops={"arrowstyle": "->", "color": "#b45309", "lw": 1.0},
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#fffbeb", "ec": "#f59e0b", "lw": 0.8},
+        zorder=8,
+    )
+    ax_r.annotate(
+        "5B-1 s2: 59.5%\n(+16.5 pp vs 4b)",
+        xy=(65.0, 91.54),
+        xytext=(65.5, 98.8),
+        ha="center",
+        fontsize=7.5,
+        fontweight="bold",
+        color="#065f46",
+        arrowprops={"arrowstyle": "->", "color": "#059669", "lw": 0.95},
+        bbox={"boxstyle": "round,pad=0.20", "fc": "#ecfdf5", "ec": "#6ee7b7", "lw": 0.75},
+        zorder=8,
+    )
+    ax_r.text(
+        63.4,
+        67.1,
+        "4b s2",
+        ha="left",
+        va="top",
+        fontsize=7.3,
+        color="#1d4ed8",
+        fontweight="bold",
+    )
+    ax_r.text(
+        52.6,
+        76.2,
+        "4b s0",
+        ha="center",
+        va="top",
+        fontsize=7.3,
+        color="#1d4ed8",
+        fontweight="bold",
+    )
+    ax_r.text(
+        72.1,
+        80.6,
+        "4b s1",
+        ha="left",
+        va="center",
+        fontsize=7.3,
+        color="#1d4ed8",
+        fontweight="bold",
+    )
+
+    # World-model & bottleneck diagnostic callout box in empty lower-right corner
+    ax_r.text(
+        91.0,
+        63.2,
+        "Discrete 32×32 RSSM Diagnostics:\n"
+        "• Recon MSE: 0.00071 vs 0.00196 (2.76× lower)\n"
+        "• Post. Entropy: 40.8–43.1 nats | KL: 1.16–1.30\n"
+        "• ~85% of misses = goal_never_visible → Exp 5B-2",
+        ha="right",
+        va="bottom",
+        fontsize=7.5,
+        color="#0f172a",
+        linespacing=1.28,
+        bbox={"boxstyle": "round,pad=0.32", "fc": "#f8fafc", "ec": "#64748b", "lw": 0.85},
+        zorder=8,
+    )
+
+    ax_r.set_title("B. Mechanistic Decomposition (Latest Greedy): Exploration vs. Conversion", pad=8)
+    ax_r.set_xlabel("Goal-Visible Rate — Exploration Coverage (%)")
+    ax_r.set_ylabel("Success | Goal Visible — Conversion (%)")
+    ax_r.set_xlim(48.0, 92.0)
+    ax_r.set_ylim(62.0, 103.5)
+    ax_r.grid(True, alpha=0.45)
+    ax_r.spines["top"].set_visible(False)
+    ax_r.spines["right"].set_visible(False)
+    ax_r.legend(loc="lower left", fontsize=7.2, framealpha=0.95)
+
+    fig.suptitle(
+        "Exp 5B-1 (DreamerV2/V3 32×32 Discrete Categorical RSSM) vs. Exp 4b (Gaussian 32-d) — 3-Seed 100k Pack",
+        fontsize=12.8,
+        fontweight="bold",
+        y=0.98,
+    )
+    fig.text(
+        0.5,
+        0.012,
+        "Left: standalone task_actor_critic on unseen held-out N=200 (seeds 100..299; N=600 pooled across training seeds 0, 1, 2); bars show mean ± 1 sample SD (ddof=1), exact two-sided McNemar p.\n"
+        "Right: Success = gvis × (succ|gvis) (since succ|unseen = 0%). Discrete latents push all 3 seeds into the 90–94% conversion ceiling; remaining variance is gvis (explorer 61.5%–89.5%).",
+        ha="center",
+        va="bottom",
+        fontsize=7.9,
+        color="#475569",
+        linespacing=1.3,
+    )
+    fig.tight_layout(rect=(0, 0.065, 1, 0.94))
+
+    out_path = PLOTS_DIR / "dreamer_exp5b1_discrete_rssm.png"
+    fig.savefig(out_path, dpi=160)
+    plt.close(fig)
+    return out_path
+
+
 def main() -> None:
     _apply_style()
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -909,6 +1420,7 @@ def main() -> None:
         generate_learning_curve(),
         generate_method_comparison(),
         generate_exp4_vs_exp4b_diagnosis(),
+        generate_exp5b1_discrete_rssm(),
         generate_reconstruction_examples(),
     ]
     for path in generated:
