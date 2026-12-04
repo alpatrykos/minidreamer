@@ -7,7 +7,7 @@ import torch
 
 import test_exploration as legacy
 from minidreamer.config import load_config
-from minidreamer.models.rssm import RSSM, RSSMState
+from minidreamer.models.rssm import RSSM, RSSMState, stochastic_dim
 from minidreamer.models.world_model import WorldModel
 from minidreamer.models.actor_critic import DreamerActorCritic, extract_start_states
 from minidreamer.models.exploration import LatentDisagreementEnsemble
@@ -79,6 +79,7 @@ def test_extreme_logits(unimix):
 def test_balancing_isolation_and_per_step_clamp(config, mode):
     config['model']['stoch_type'] = mode
     config['training']['free_nats'] = 0.
+    config['training'].update(beta_recon=0., beta_reward=0., beta_done=0.)
     wm = WorldModel.from_config(config, 7)
     # Independent recurrent inputs isolate the distribution branches, including encoder.
     obs = torch.rand(2, 1, 3, 64, 64)
@@ -94,12 +95,18 @@ def test_balancing_isolation_and_per_step_clamp(config, mode):
     outputs = WorldModelOutputs(states=[state], reward_pred=torch.zeros(2, 1),
                                done_logits=torch.zeros(2, 1), reconstructions=None, **args)
     batch = dict(rewards=torch.zeros(2, 1), done=torch.zeros(2, 1), mask=torch.ones(2, 1))
-    losses = wm.compute_losses_from_outputs(outputs, batch, config)
     groups = [list(wm.rssm.prior_net.parameters()), list(wm.rssm.posterior_net.parameters()), list(wm.encoder.parameters())]
-    for key, expected in [('kl_dyn', [True, False, False]), ('kl_rep', [False, True, True])]:
+    for balance, expected in [(1., [True, False, False]), (0., [False, True, True])]:
+        config['training']['kl_balance'] = balance
+        losses = wm.compute_losses_from_outputs(outputs, batch, config)
+        for key in ('kl_dyn', 'kl_rep'):
+            assert not losses[key].requires_grad and losses[key].grad_fn is None
         wm.zero_grad(set_to_none=True)
-        losses[key].backward(retain_graph=True)
+        losses['loss'].backward(retain_graph=True)
         assert [any(p.grad is not None and p.grad.abs().sum() > 0 for p in group) for group in groups] == expected
+        for group, active in zip(groups, expected):
+            if not active:
+                assert all(p.grad is None or torch.equal(p.grad, torch.zeros_like(p.grad)) for p in group)
     # Make the two batch steps straddle the free-bits threshold.
     if mode == 'categorical':
         outputs.prior_logits = outputs.post_logits.detach().clone()
@@ -138,23 +145,76 @@ def test_yaml_numeric_strings(config):
 
 @pytest.mark.parametrize('mode', ['categorical', 'gaussian'])
 def test_recurrent_gradient_isolation(config, mode):
+    torch.manual_seed(7)
     config['model']['stoch_type'] = mode
     config['training']['free_nats'] = 0.
+    config['training'].update(beta_recon=0., beta_reward=0., beta_done=0.)
     wm = WorldModel.from_config(config, 7)
     batch = dict(obs=torch.rand(2, 4, 3, 64, 64), actions=torch.zeros(2, 3, dtype=torch.long),
                  rewards=torch.zeros(2, 3), done=torch.zeros(2, 3), mask=torch.ones(2, 3))
-    out = wm.observe_sequence(batch['obs'], batch['actions'])
-    losses = wm.compute_losses_from_outputs(out, batch, config)
-    torch.testing.assert_close(losses['kl_dyn'], losses['kl_raw'])
-    for key, active, inactive in [('kl_dyn', wm.rssm.prior_net, wm.rssm.posterior_net),
-                                   ('kl_rep', wm.rssm.posterior_net, wm.rssm.prior_net)]:
-        wm.zero_grad(set_to_none=True)
-        losses[key].backward(retain_graph=True)
-        assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in active.parameters())
-        assert all(p.grad is None or not p.grad.any() for p in inactive.parameters())
-        if key == 'kl_dyn':
-            assert all(p.grad is None or not p.grad.any() for p in wm.encoder.parameters())
-            assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in wm.rssm.gru.parameters())
+    # Inspect each posterior invocation: shared parameter gradients cannot
+    # distinguish same-step isolation from legitimate earlier-state gradients.
+    posterior_calls = []
+    def retain_posterior(module, inputs, output):
+        output.retain_grad()
+        posterior_calls.append(output)
+    handle = wm.rssm.posterior_net.register_forward_hook(retain_posterior)
+    try:
+        out = wm.observe_sequence(batch['obs'], batch['actions'])
+    finally:
+        handle.remove()
+    for step in range(3):
+        batch['mask'].zero_()
+        batch['mask'][:, step] = 1.
+        for balance in (1., 0.):
+            config['training']['kl_balance'] = balance
+            losses = wm.compute_losses_from_outputs(out, batch, config)
+            torch.testing.assert_close(losses['kl_dyn'], losses['kl_raw'])
+            wm.zero_grad(set_to_none=True)
+            for value in posterior_calls:
+                value.grad = None
+            losses['loss'].backward(retain_graph=True)
+            same_step = posterior_calls[step + 1]
+            if balance == 1.:
+                assert same_step.grad is None or not same_step.grad.any()
+                assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in wm.rssm.prior_net.parameters())
+                assert any(value.grad is not None and value.grad.abs().sum() > 0 for value in posterior_calls[:step + 1])
+                assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in wm.rssm.gru.parameters())
+            else:
+                assert all(p.grad is None or not p.grad.any() for p in wm.rssm.prior_net.parameters())
+                assert same_step.grad is not None and same_step.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize('diff', [87., 87.1, 87.2, 87.3])
+def test_zero_unimix_narrow_band_backward(diff):
+    rssm = RSSM(3, stoch_type='categorical', stoch_categories=1, stoch_classes=2, unimix_ratio=0.)
+    post_logits = torch.tensor([[[0., diff]]], requires_grad=True)
+    prior_logits = torch.tensor([[[diff, 0.]]], requires_grad=True)
+    kl = rssm.kl_categorical(rssm.categorical_probs(post_logits), rssm.categorical_probs(prior_logits))
+    assert torch.isfinite(kl).all()
+    (10. * kl.sum()).backward()
+    for logits in (post_logits, prior_logits):
+        assert logits.grad is not None and torch.isfinite(logits.grad).all()
+
+
+@pytest.mark.parametrize('field,value', [
+    ('stoch_type', 'bad'), ('stoch_type', True), ('stoch_categories', 0),
+    ('stoch_categories', True), ('stoch_categories', 3.5), ('stoch_classes', 1),
+    ('stoch_classes', False), ('stoch_classes', '32')])
+def test_stochastic_dim_validation(config, field, value):
+    config['model'][field] = value
+    with pytest.raises(ValueError):
+        stochastic_dim(config['model'])
+
+
+def test_categorical_config_without_legacy_stoch_dim(config):
+    del config['model']['stoch_dim']
+    wm = WorldModel.from_config(config, 7)
+    ac = DreamerActorCritic.from_config(config, 7)
+    ensemble = LatentDisagreementEnsemble.from_config(config, 7)
+    assert stochastic_dim(config['model']) == wm.stoch_dim == 1024
+    assert wm.feature_dim == ac.feature_dim == config['model']['deter_dim'] + 1024
+    assert ensemble(wm.initial_state(2).features(), torch.zeros(2, dtype=torch.long)).shape[-1] == config['model']['embedding_dim']
 
 
 def test_config_parity_and_blocked_dry_run(tmp_path, monkeypatch):

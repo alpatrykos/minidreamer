@@ -50,7 +50,6 @@ class WorldModel(nn.Module):
         self.action_dim = action_dim
         self.embedding_dim = embedding_dim
         self.deter_dim = deter_dim
-        self.stoch_dim = stoch_dim
         self.hidden_dim = hidden_dim
         self.use_decoder = use_decoder
         self.obs_channels = obs_channels
@@ -81,7 +80,8 @@ class WorldModel(nn.Module):
             action_dim=action_dim,
             embedding_dim=model_cfg["embedding_dim"],
             deter_dim=model_cfg["deter_dim"],
-            stoch_dim=model_cfg["stoch_dim"],
+            stoch_dim=(model_cfg.get("stoch_dim", 32) if model_cfg.get("stoch_type", "gaussian") == "categorical"
+                       else model_cfg["stoch_dim"]),
             hidden_dim=model_cfg["hidden_dim"],
             use_decoder=model_cfg.get("use_decoder", True),
             min_std=model_cfg.get("min_std", 0.1),
@@ -223,31 +223,19 @@ class WorldModel(nn.Module):
         balance = training_cfg.get("kl_balance")
         if balance is not None:
             balance = validate_ratio(balance, "kl_balance")
-        # A posterior sample also feeds later recurrent priors. Detach that
-        # input on the dynamics branch so its KL cannot train the encoder or
-        # posterior indirectly through earlier timesteps. Values stay identical.
-        dyn_stats = None
-        if balance is not None and "actions" in batch:
-            deter = outputs.states[0].deter.detach()
-            stats = []
-            for t, previous in enumerate(outputs.states[:-1]):
-                deter = self.rssm._next_deter(
-                    RSSMState(deter, previous.stoch.detach()), batch["actions"][:, t])
-                stats.append(self.rssm.prior_net(deter))
-            dyn_stats = torch.stack(stats, dim=1)
+        # Balance KL on the single observation scan. Dynamics gradients may
+        # train earlier posterior states through recurrence, but not q_t.
         if self.rssm.stoch_type == "categorical":
             q = self.rssm.categorical_probs(outputs.post_logits)
             p = self.rssm.categorical_probs(outputs.prior_logits)
             kl_per_step = self.rssm.kl_categorical(q, p)
-            dyn_p = p if dyn_stats is None else self.rssm.categorical_probs(dyn_stats.reshape_as(outputs.prior_logits))
-            dyn_raw = self.rssm.kl_categorical(q.detach(), dyn_p)
+            dyn_raw = self.rssm.kl_categorical(q.detach(), p)
             rep_raw = self.rssm.kl_categorical(q, p.detach())
             entropy = -(q * q.clamp_min(torch.finfo(q.dtype).tiny).log()).sum((-1, -2))
         else:
             q, qs, p, ps = outputs.post_mean, outputs.post_std, outputs.prior_mean, outputs.prior_std
             kl_per_step = self.rssm.kl_divergence(q, qs, p, ps)
-            dyn_p, dyn_ps = (p, ps) if dyn_stats is None else self.rssm._stats(dyn_stats)
-            dyn_raw = self.rssm.kl_divergence(q.detach(), qs.detach(), dyn_p, dyn_ps)
+            dyn_raw = self.rssm.kl_divergence(q.detach(), qs.detach(), p, ps)
             rep_raw = self.rssm.kl_divergence(q, qs, p.detach(), ps.detach())
             entropy = (qs.log() + 0.5 * (1.0 + np.log(2.0 * np.pi))).sum(-1)
         free_nats = torch.full_like(kl_per_step, float(training_cfg.get("free_nats", 1.0)))
@@ -287,8 +275,8 @@ class WorldModel(nn.Module):
             "kl_loss": kl_loss.detach(),
             "raw_kl": raw_kl.detach(),
             "kl_raw": raw_kl.detach(),
-            "kl_dyn": masked_mean(dyn, mask),
-            "kl_rep": masked_mean(rep, mask),
+            "kl_dyn": masked_mean(dyn, mask).detach(),
+            "kl_rep": masked_mean(rep, mask).detach(),
             "post_entropy": masked_mean(entropy, mask).detach(),
             "recon_loss": recon_loss.detach(),
             "reward_mse": reward_sq_err.mul(mask).sum() / mask.sum().clamp_min(1.0),

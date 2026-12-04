@@ -54,7 +54,17 @@ def validate_ratio(value, name, upper=1.0, inclusive=True):
     return value
 
 
+def validate_stochastic_config(stoch_type, stoch_categories, stoch_classes):
+    if stoch_type not in ("gaussian", "categorical"):
+        raise ValueError("Invalid stoch_type")
+    for name, value, minimum in (("stoch_categories", stoch_categories, 1), ("stoch_classes", stoch_classes, 2)):
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"Invalid {name}")
+
+
 def stochastic_dim(config):
+    validate_stochastic_config(config.get("stoch_type", "gaussian"),
+                               config.get("stoch_categories", 32), config.get("stoch_classes", 32))
     if config.get("stoch_type", "gaussian") == "categorical":
         return config.get("stoch_categories", 32) * config.get("stoch_classes", 32)
     return int(config["stoch_dim"])
@@ -75,11 +85,7 @@ class RSSM(nn.Module):
         unimix_ratio: float = 0.01,
     ) -> None:
         super().__init__()
-        if stoch_type not in ("gaussian", "categorical"):
-            raise ValueError("Invalid stoch_type")
-        for name, value, minimum in (("stoch_categories", stoch_categories, 1), ("stoch_classes", stoch_classes, 2)):
-            if type(value) is not int or value < minimum:
-                raise ValueError(f"Invalid {name}")
+        validate_stochastic_config(stoch_type, stoch_categories, stoch_classes)
         self.stoch_type = stoch_type
         self.stoch_categories = stoch_categories
         self.stoch_classes = stoch_classes
@@ -142,8 +148,10 @@ class RSSM(nn.Module):
     @staticmethod
     def kl_categorical(q_probs, p_probs):
         q, p = q_probs.float(), p_probs.float()
-        tiny = torch.finfo(torch.float32).tiny
-        return (q * (q.clamp_min(tiny).log() - p.clamp_min(tiny).log())).sum((-1, -2)).clamp_min(0)
+        # A normal-sized floor also bounds the reciprocal in log's backward;
+        # float32.tiny can overflow for scaled losses just above that floor.
+        floor = 1e-12
+        return (q * (q.clamp_min(floor).log() - p.clamp_min(floor).log())).sum((-1, -2)).clamp_min(0)
 
     def _stats(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         mean, raw_std = torch.chunk(tensor, 2, dim=-1)
