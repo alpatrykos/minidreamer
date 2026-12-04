@@ -19,6 +19,7 @@ class LatentDisagreementEnsemble(nn.Module):
         self, feature_dim: int, action_dim: int, embedding_dim: int,
         ensemble_size: int = 5, hidden_dim: int = 256, num_layers: int = 2,
         ema_decay: float = 0.99, std_min: float = 1e-4, clip_max: float = 3.0,
+        mlp_norm: str = "none", mlp_activation: str = "elu",
     ) -> None:
         super().__init__()
         for name, value, minimum in (
@@ -42,7 +43,7 @@ class LatentDisagreementEnsemble(nn.Module):
         self.std_min = float(std_min)
         self.clip_max = float(clip_max)
         self.heads = nn.ModuleList([
-            _build_mlp(feature_dim + action_dim, embedding_dim, hidden_dim, num_layers)
+            _build_mlp(feature_dim + action_dim, embedding_dim, hidden_dim, num_layers, mlp_norm, mlp_activation)
             for _ in range(ensemble_size)
         ])
         self.register_buffer("disag_ema_mean", torch.tensor(0.0))
@@ -69,6 +70,7 @@ class LatentDisagreementEnsemble(nn.Module):
             feature_dim if feature_dim is not None else int(model["deter_dim"]) + stochastic_dim(model),
             action_dim,
             embedding_dim if embedding_dim is not None else int(model["embedding_dim"]),
+            mlp_norm=cfg.get("mlp_norm", "none"), mlp_activation=cfg.get("mlp_activation", "elu"),
             **kwargs,
         )
 

@@ -1,0 +1,16 @@
+extends: fourrooms_dreamer_exp5_discrete_rssm.yaml
+project:
+  name: minidreamer-fourrooms-exp5b2-dreamerv3
+model:
+  mlp_norm: "rmsnorm"
+  mlp_activation: "silu"
+actor_critic:
+  mlp_norm: "rmsnorm"
+  mlp_activation: "silu"
+  critic_type: "twohot"
+  critic_num_bins: 255
+  critic_symlog_low: -20.0
+  critic_symlog_high: 20.0
+exploration:
+  mlp_norm: "rmsnorm"
+  mlp_activation: "silu"

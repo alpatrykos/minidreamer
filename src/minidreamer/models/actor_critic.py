@@ -7,6 +7,8 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
+from minidreamer.models.norms import hidden_layers, critic_options, symexp, twohot_encode
 from torch.distributions import Categorical
 
 from minidreamer.models.rssm import RSSMState, stochastic_dim
@@ -16,7 +18,7 @@ if TYPE_CHECKING:
     from minidreamer.models.exploration import LatentDisagreementEnsemble
 
 
-def _build_mlp(in_dim: int, out_dim: int, hidden_dim: int, num_layers: int) -> nn.Sequential:
+def _build_mlp(in_dim: int, out_dim: int, hidden_dim: int, num_layers: int, mlp_norm: str = "none", mlp_activation: str = "elu") -> nn.Sequential:
     if in_dim <= 0:
         raise ValueError(f"in_dim must be > 0, got {in_dim}.")
     if out_dim <= 0:
@@ -29,8 +31,7 @@ def _build_mlp(in_dim: int, out_dim: int, hidden_dim: int, num_layers: int) -> n
     layers: list[nn.Module] = []
     curr_dim = in_dim
     for _ in range(num_layers):
-        layers.append(nn.Linear(curr_dim, hidden_dim))
-        layers.append(nn.ELU())
+        layers.extend(hidden_layers(curr_dim, hidden_dim, mlp_norm, mlp_activation))
         curr_dim = hidden_dim
     layers.append(nn.Linear(curr_dim, out_dim))
     return nn.Sequential(*layers)
@@ -62,8 +63,16 @@ class DiscreteActor(nn.Module):
         hidden_dim: int = 256,
         num_layers: int = 2,
         unimix: float = 0.01,
+        mlp_norm: str = "none",
+        mlp_activation: str = "elu",
+        critic_type: str = "mse",
+        critic_num_bins: int = 255,
+        critic_symlog_low: float = -20.0,
+        critic_symlog_high: float = 20.0,
     ) -> None:
         super().__init__()
+        critic_num_bins, critic_symlog_low, critic_symlog_high = critic_options(
+            critic_type, critic_num_bins, critic_symlog_low, critic_symlog_high)
         if unimix < 0.0 or unimix > 1.0:
             raise ValueError(f"unimix must be in [0, 1], got {unimix}.")
         self.feature_dim = int(feature_dim)
@@ -76,6 +85,7 @@ class DiscreteActor(nn.Module):
             out_dim=self.action_dim,
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
+            mlp_norm=mlp_norm, mlp_activation=mlp_activation,
         )
 
     def logits(self, feat: torch.Tensor) -> torch.Tensor:
@@ -105,20 +115,55 @@ class ValueCritic(nn.Module):
         feature_dim: int,
         hidden_dim: int = 256,
         num_layers: int = 2,
+        mlp_norm: str = "none",
+        mlp_activation: str = "elu",
+        critic_type: str = "mse",
+        critic_num_bins: int = 255,
+        critic_symlog_low: float = -20.0,
+        critic_symlog_high: float = 20.0,
     ) -> None:
         super().__init__()
+        critic_num_bins, critic_symlog_low, critic_symlog_high = critic_options(
+            critic_type, critic_num_bins, critic_symlog_low, critic_symlog_high)
         self.feature_dim = int(feature_dim)
         self.hidden_dim = int(hidden_dim)
         self.num_layers = int(num_layers)
         self.net = _build_mlp(
             in_dim=self.feature_dim,
-            out_dim=1,
+            out_dim=1 if critic_type == "mse" else critic_num_bins,
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
+            mlp_norm=mlp_norm, mlp_activation=mlp_activation,
         )
 
+        self.critic_type = critic_type
+        self.max_abs = max(abs(critic_symlog_low), abs(critic_symlog_high))
+        if critic_type == "twohot":
+            self.register_buffer("bins", torch.linspace(critic_symlog_low, critic_symlog_high, critic_num_bins, dtype=torch.float32))
+            nn.init.zeros_(self.net[-1].weight)
+            nn.init.zeros_(self.net[-1].bias)
+
+    def predict_logits(self, feat: torch.Tensor) -> torch.Tensor:
+        return self.net(feat)
+
     def forward(self, feat: torch.Tensor) -> torch.Tensor:
-        return self.net(feat).squeeze(-1)
+        if self.critic_type == "mse":
+            return self.net(feat).squeeze(-1)
+        probs = torch.softmax(self.predict_logits(feat).float(), dim=-1)
+        # Centering the uniform component avoids reduction roundoff at zero init.
+        uniform = 1.0 / self.bins.numel()
+        midpoint = (self.bins[0] + self.bins[-1]) / 2
+        value = ((probs - uniform) * self.bins).sum(-1) + midpoint
+        return symexp(value, max_abs=self.max_abs).to(feat.dtype)
+
+    def compute_loss(self, features, targets, weights):
+        if self.critic_type == "mse":
+            errors = (self(features) - targets).pow(2)
+        else:
+            target_probs = twohot_encode(targets.detach(), self.bins)
+            log_probs = F.log_softmax(self.predict_logits(features).float(), dim=-1)
+            errors = -(target_probs * log_probs).sum(-1)
+        return (weights * errors).sum() / weights.sum().clamp_min(1.0)
 
 
 def compute_lambda_returns(
@@ -235,8 +280,16 @@ class DreamerActorCritic(nn.Module):
         entropy_coef: float = 3e-3,
         horizon: int = 15,
         imagine_sample: bool = True,
+        mlp_norm: str = "none",
+        mlp_activation: str = "elu",
+        critic_type: str = "mse",
+        critic_num_bins: int = 255,
+        critic_symlog_low: float = -20.0,
+        critic_symlog_high: float = 20.0,
     ) -> None:
         super().__init__()
+        critic_num_bins, critic_symlog_low, critic_symlog_high = critic_options(
+            critic_type, critic_num_bins, critic_symlog_low, critic_symlog_high)
         if ema_decay < 0.0 or ema_decay > 1.0:
             raise ValueError(f"ema_decay must be in [0, 1], got {ema_decay}.")
         if return_ema_decay < 0.0 or return_ema_decay > 1.0:
@@ -265,12 +318,16 @@ class DreamerActorCritic(nn.Module):
             action_dim=self.action_dim,
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
+            mlp_norm=mlp_norm, mlp_activation=mlp_activation,
             unimix=self.unimix,
         )
         self.critic = ValueCritic(
+            critic_type=critic_type, critic_num_bins=critic_num_bins,
+            critic_symlog_low=critic_symlog_low, critic_symlog_high=critic_symlog_high,
             feature_dim=self.feature_dim,
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
+            mlp_norm=mlp_norm, mlp_activation=mlp_activation,
         )
         self.target_critic = copy.deepcopy(self.critic)
         for param in self.target_critic.parameters():
@@ -305,6 +362,7 @@ class DreamerActorCritic(nn.Module):
             entropy_coef=float(ac_cfg.get("entropy_coef", 3e-3)),
             horizon=int(ac_cfg.get("horizon", 15)),
             imagine_sample=bool(ac_cfg.get("imagine_sample", True)),
+            **{k: ac_cfg[k] for k in ("mlp_norm", "mlp_activation", "critic_type", "critic_num_bins", "critic_symlog_low", "critic_symlog_high") if k in ac_cfg},
         )
 
     @property
@@ -445,7 +503,11 @@ class DreamerActorCritic(nn.Module):
         actor_loss = actor_pg_loss - ent_coef * weighted_entropy
 
         critic_values = self.critic(features[:-1].detach())  # [H, B]
-        critic_loss = 0.5 * (alive_weights * (critic_values - lambda_returns.detach()) ** 2).mean()
+        if self.critic.critic_type == "mse":
+            # Preserve historical rollout scaling and arithmetic bit for bit.
+            critic_loss = 0.5 * (alive_weights * (critic_values - lambda_returns.detach()) ** 2).mean()
+        else:
+            critic_loss = self.critic.compute_loss(features[:-1].detach(), lambda_returns.detach(), alive_weights)
 
         return {
             "actor_loss": actor_loss,

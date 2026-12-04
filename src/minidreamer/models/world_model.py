@@ -45,6 +45,8 @@ class WorldModel(nn.Module):
         stoch_categories: int = 32,
         stoch_classes: int = 32,
         unimix_ratio: float = 0.01,
+        mlp_norm: str = "none",
+        mlp_activation: str = "elu",
     ) -> None:
         super().__init__()
         self.action_dim = action_dim
@@ -64,11 +66,12 @@ class WorldModel(nn.Module):
             min_std=min_std,
             stoch_type=stoch_type, stoch_categories=stoch_categories,
             stoch_classes=stoch_classes, unimix_ratio=unimix_ratio,
+            mlp_norm=mlp_norm, mlp_activation=mlp_activation,
         )
         self.stoch_dim = self.rssm.stoch_dim
         self.feature_dim = feature_dim = self.rssm.feature_dim
-        self.reward_head = RewardHead(feature_dim, hidden_dim=hidden_dim)
-        self.done_head = DoneHead(feature_dim, hidden_dim=hidden_dim)
+        self.reward_head = RewardHead(feature_dim, hidden_dim=hidden_dim, mlp_norm=mlp_norm, mlp_activation=mlp_activation)
+        self.done_head = DoneHead(feature_dim, hidden_dim=hidden_dim, mlp_norm=mlp_norm, mlp_activation=mlp_activation)
         self.decoder = ConvDecoder(feature_dim, out_channels=obs_channels) if use_decoder else None
 
     @classmethod
@@ -86,7 +89,7 @@ class WorldModel(nn.Module):
             use_decoder=model_cfg.get("use_decoder", True),
             min_std=model_cfg.get("min_std", 0.1),
             obs_channels=obs_channels,
-            **{k: model_cfg[k] for k in ("stoch_type", "stoch_categories", "stoch_classes", "unimix_ratio") if k in model_cfg},
+            **{k: model_cfg[k] for k in ("stoch_type", "stoch_categories", "stoch_classes", "unimix_ratio", "mlp_norm", "mlp_activation") if k in model_cfg},
         )
 
     @property

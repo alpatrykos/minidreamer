@@ -5,6 +5,7 @@ import math
 
 import torch
 import torch.nn.functional as F
+from minidreamer.models.norms import hidden_layers
 from torch import nn
 
 
@@ -83,6 +84,8 @@ class RSSM(nn.Module):
         stoch_categories: int = 32,
         stoch_classes: int = 32,
         unimix_ratio: float = 0.01,
+        mlp_norm: str = "none",
+        mlp_activation: str = "elu",
     ) -> None:
         super().__init__()
         validate_stochastic_config(stoch_type, stoch_categories, stoch_classes)
@@ -101,18 +104,15 @@ class RSSM(nn.Module):
         self.min_std = min_std
 
         self.input_net = nn.Sequential(
-            nn.Linear(stoch_dim + action_dim, hidden_dim),
-            nn.ELU(),
+            *hidden_layers(stoch_dim + action_dim, hidden_dim, mlp_norm, mlp_activation),
         )
         self.gru = nn.GRUCell(hidden_dim, deter_dim)
         self.prior_net = nn.Sequential(
-            nn.Linear(deter_dim, hidden_dim),
-            nn.ELU(),
+            *hidden_layers(deter_dim, hidden_dim, mlp_norm, mlp_activation),
             nn.Linear(hidden_dim, 2 * stoch_dim if stoch_type == "gaussian" else stoch_dim),
         )
         self.posterior_net = nn.Sequential(
-            nn.Linear(deter_dim + embedding_dim, hidden_dim),
-            nn.ELU(),
+            *hidden_layers(deter_dim + embedding_dim, hidden_dim, mlp_norm, mlp_activation),
             nn.Linear(hidden_dim, 2 * stoch_dim if stoch_type == "gaussian" else stoch_dim),
         )
 
