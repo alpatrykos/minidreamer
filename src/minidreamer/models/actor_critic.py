@@ -65,14 +65,8 @@ class DiscreteActor(nn.Module):
         unimix: float = 0.01,
         mlp_norm: str = "none",
         mlp_activation: str = "elu",
-        critic_type: str = "mse",
-        critic_num_bins: int = 255,
-        critic_symlog_low: float = -20.0,
-        critic_symlog_high: float = 20.0,
     ) -> None:
         super().__init__()
-        critic_num_bins, critic_symlog_low, critic_symlog_high = critic_options(
-            critic_type, critic_num_bins, critic_symlog_low, critic_symlog_high)
         if unimix < 0.0 or unimix > 1.0:
             raise ValueError(f"unimix must be in [0, 1], got {unimix}.")
         self.feature_dim = int(feature_dim)
@@ -149,20 +143,29 @@ class ValueCritic(nn.Module):
     def forward(self, feat: torch.Tensor) -> torch.Tensor:
         if self.critic_type == "mse":
             return self.net(feat).squeeze(-1)
-        probs = torch.softmax(self.predict_logits(feat).float(), dim=-1)
+        return self.decode_logits(self.predict_logits(feat), out_dtype=feat.dtype)
+
+    def decode_logits(self, logits: torch.Tensor, *, out_dtype: torch.dtype = torch.float32) -> torch.Tensor:
+        """Decode a two-hot distribution into finite real-space values."""
+        probs = torch.softmax(logits.float(), dim=-1)
         # Centering the uniform component avoids reduction roundoff at zero init.
         uniform = 1.0 / self.bins.numel()
         midpoint = (self.bins[0] + self.bins[-1]) / 2
         value = ((probs - uniform) * self.bins).sum(-1) + midpoint
-        return symexp(value, max_abs=self.max_abs).to(feat.dtype)
+        return symexp(value, max_abs=self.max_abs, dtype=out_dtype)
 
     def compute_loss(self, features, targets, weights):
+        """Weighted loss; legacy MSE rollouts retain their separate half-mean scaling."""
         if self.critic_type == "mse":
-            errors = (self(features) - targets).pow(2)
-        else:
-            target_probs = twohot_encode(targets.detach(), self.bins)
-            log_probs = F.log_softmax(self.predict_logits(features).float(), dim=-1)
-            errors = -(target_probs * log_probs).sum(-1)
+            errors = (self(features) - targets.detach()).pow(2)
+            return (weights * errors).sum() / weights.sum().clamp_min(1.0)
+        return self.compute_loss_from_logits(self.predict_logits(features), targets, weights)
+
+    def compute_loss_from_logits(self, logits, targets, weights):
+        """Compute weighted two-hot cross-entropy without repeating the MLP."""
+        target_probs = twohot_encode(targets.detach(), self.bins)
+        log_probs = F.log_softmax(logits.float(), dim=-1)
+        errors = -(target_probs * log_probs).sum(-1)
         return (weights * errors).sum() / weights.sum().clamp_min(1.0)
 
 
@@ -502,12 +505,15 @@ class DreamerActorCritic(nn.Module):
         weighted_entropy = (alive_weights * entropies).mean()
         actor_loss = actor_pg_loss - ent_coef * weighted_entropy
 
-        critic_values = self.critic(features[:-1].detach())  # [H, B]
         if self.critic.critic_type == "mse":
+            critic_values = self.critic(features[:-1].detach())  # [H, B]
             # Preserve historical rollout scaling and arithmetic bit for bit.
             critic_loss = 0.5 * (alive_weights * (critic_values - lambda_returns.detach()) ** 2).mean()
         else:
-            critic_loss = self.critic.compute_loss(features[:-1].detach(), lambda_returns.detach(), alive_weights)
+            critic_logits = self.critic.predict_logits(features[:-1].detach())
+            critic_loss = self.critic.compute_loss_from_logits(critic_logits, lambda_returns.detach(), alive_weights)
+            with torch.no_grad():
+                critic_values = self.critic.decode_logits(critic_logits.detach(), out_dtype=features.dtype)
 
         return {
             "actor_loss": actor_loss,

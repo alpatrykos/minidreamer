@@ -5,18 +5,24 @@ from torch import nn
 
 
 def symlog(x: torch.Tensor) -> torch.Tensor:
-    return torch.sign(x) * torch.log1p(torch.abs(x))
+    return torch.where(x >= 0, torch.log1p(x.clamp_min(0)), -torch.log1p((-x).clamp_min(0)))
 
 
-def symexp(x: torch.Tensor, max_abs: float = 20.0) -> torch.Tensor:
-    if isinstance(max_abs, bool) or not math.isfinite(max_abs) or max_abs <= 0:
+def symexp(
+    x: torch.Tensor, max_abs: float = 20.0, dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    out_dtype = x.dtype if dtype is None else dtype
+    if not isinstance(out_dtype, torch.dtype) or not out_dtype.is_floating_point:
+        raise ValueError("symexp output dtype must be floating point.")
+    if (isinstance(max_abs, bool) or not isinstance(max_abs, (int, float))
+            or not math.isfinite(max_abs) or max_abs <= 0):
         raise ValueError("max_abs must be finite and positive.")
     safe_bound = min(max_abs, 80.0)  # Keep float32 exponentiation finite even for wider bins.
     value = x.float().clamp(-safe_bound, safe_bound)
-    result = value.sign() * value.abs().expm1()
+    result = torch.where(value >= 0, value.clamp_min(0).expm1(), -(-value).clamp_min(0).expm1())
     # Casting to half must remain finite as well.
-    limit = torch.finfo(x.dtype).max
-    return result.clamp(-limit, limit).to(x.dtype)
+    limit = min(torch.finfo(out_dtype).max, torch.finfo(torch.float32).max)
+    return result.clamp(-limit, limit).to(out_dtype)
 
 
 def twohot_encode(targets: torch.Tensor, bins: torch.Tensor) -> torch.Tensor:

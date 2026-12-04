@@ -1,9 +1,7 @@
-"""Stabilization checks, including an independent pinned pre-change implementation."""
+"""Self-contained stabilization math, legacy compatibility and integration checks."""
 import copy
 import socket
-import subprocess
-import sys
-import types
+from pathlib import Path
 
 import pytest
 import torch
@@ -14,12 +12,11 @@ import test_discrete_rssm as discrete
 from minidreamer.config import load_config
 from minidreamer.models.norms import symlog, symexp, twohot_encode, make_norm, make_activation
 from minidreamer.models.actor_critic import ValueCritic, DreamerActorCritic
-from minidreamer.models.world_model import WorldModel
-from minidreamer.models.exploration import LatentDisagreementEnsemble
 from minidreamer.remote import runpod
 
-CONFIG = 'configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml'
-BASE = 'configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml'
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = str(ROOT / 'configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml')
+BASE = str(ROOT / 'configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml')
 
 
 @pytest.fixture
@@ -139,6 +136,8 @@ def test_checkpoint(config, tmp_path, monkeypatch):
 
 
 def test_config_parity_and_offline_dry_run(tmp_path, monkeypatch):
+    # The launcher intentionally snapshots its CWD; only this integration needs the source root.
+    monkeypatch.chdir(ROOT)
     cfg, base = load_config(CONFIG), load_config(BASE)
     cfg['project']['name'] = base['project']['name']
     for section in ('model', 'actor_critic', 'exploration'):
@@ -149,24 +148,38 @@ def test_config_parity_and_offline_dry_run(tmp_path, monkeypatch):
     def blocked(*a, **k): raise AssertionError('Network attempted')
     monkeypatch.setattr(socket, 'socket', blocked)
     monkeypatch.setattr(runpod, 'RunPodClient', blocked)
-    args = runpod.build_arg_parser().parse_args(['--remote-config', 'configs/remote/runpod_dreamer.yaml',
+    args = runpod.build_arg_parser().parse_args(['--remote-config', str(ROOT / 'configs/remote/runpod_dreamer.yaml'),
         '--config', CONFIG, '--seeds', '0,1,2', '--output-dir', str(tmp_path),
         '--run-name', 'exp5b2-3seed-dry', '--dry-run'])
     assert len(runpod.run_remote_training(args)['jobs']) == 3
 
 
-@pytest.mark.parametrize('explicit_defaults', [False, True])
 @pytest.mark.parametrize('stoch_type', ['gaussian', 'categorical'])
-def test_pinned_legacy_bit_exact(stoch_type, explicit_defaults, monkeypatch):
-    """Compare against actual main d51b5ed code, including RNG and gradients."""
+def test_legacy_defaults_bit_exact(stoch_type):
+    """Omitted and explicit legacy defaults agree without requiring git history."""
     cfg = legacy.config.__wrapped__()
     cfg['model'].update(stoch_type=stoch_type, stoch_categories=4, stoch_classes=4)
-    def evaluate(classes):
+    def evaluate():
         torch.manual_seed(123)
-        wm, ac, ensemble = [c.from_config(cfg, 7) for c in classes]
+        wm, ac, ensemble = legacy.models(cfg)
+        for model in (wm, ac, ensemble):
+            assert not any(isinstance(m, (nn.RMSNorm, nn.LayerNorm)) for m in model.modules())
+        for net in (wm.reward_head.net, wm.done_head.net, ac.actor.net, ac.critic.net,
+                    ac.target_critic.net, *ensemble.heads):
+            assert list(net._modules) == ['0', '1', '2', '3', '4']
+            assert [type(m) for m in net] == [nn.Linear, nn.ELU, nn.Linear, nn.ELU, nn.Linear]
+        assert [type(m) for m in wm.rssm.input_net] == [nn.Linear, nn.ELU]
+        for net in (wm.rssm.prior_net, wm.rssm.posterior_net):
+            assert [type(m) for m in net] == [nn.Linear, nn.ELU, nn.Linear]
+        for critic in (ac.critic, ac.target_critic):
+            assert 'bins' not in dict(critic.named_buffers())
+            assert critic.net[-1].out_features == 1
+            assert torch.count_nonzero(critic.net[-1].weight) > 0
         state = [copy.deepcopy(m.state_dict()) for m in (wm, ac, ensemble)]
         init_rng = torch.get_rng_state().clone()
         out = ac.imagine_rollout(wm, wm.initial_state(3), explorer=ensemble, intrinsic_weight=.02)
+        expected = 0.5 * (out['alive_weights'] * (out['critic_values'] - out['lambda_returns']) ** 2).mean()
+        assert torch.equal(out['critic_loss'], expected)
         (out['actor_loss'] + out['critic_loss']).backward()
         features = torch.randn(3, wm.feature_dim)
         actions = torch.zeros(3, dtype=torch.long)
@@ -178,26 +191,12 @@ def test_pinned_legacy_bit_exact(stoch_type, explicit_defaults, monkeypatch):
         wm_loss.backward()
         gradients = [[p.grad.clone() if p.grad is not None else None for p in m.parameters()] for m in (wm, ac, ensemble)]
         return state, init_rng, out, loss, wm_loss, gradients, torch.get_rng_state()
-    if explicit_defaults:
-        for section in ('model', 'actor_critic', 'exploration'):
-            cfg[section].update(mlp_norm='none', mlp_activation='elu')
-        cfg['actor_critic']['critic_type'] = 'mse'
-    current = evaluate((WorldModel, DreamerActorCritic, LatentDisagreementEnsemble))
+    omitted = evaluate()
     for section in ('model', 'actor_critic', 'exploration'):
-        cfg[section].pop('mlp_norm', None)
-        cfg[section].pop('mlp_activation', None)
-    cfg['actor_critic'].pop('critic_type', None)
-    with monkeypatch.context() as patch:
-        for name in ('rssm', 'heads', 'world_model', 'actor_critic', 'exploration'):
-            full = 'minidreamer.models.' + name
-            source = subprocess.check_output(['git', 'show', 'd51b5edeacca9f6b7a681190e290ebb61aa1393a:src/minidreamer/models/' + name + '.py'], text=True)
-            module = types.ModuleType(full)
-            patch.setitem(sys.modules, full, module)
-            exec(compile(source, full, 'exec'), module.__dict__)
-        reference = evaluate((sys.modules['minidreamer.models.world_model'].WorldModel,
-                              sys.modules['minidreamer.models.actor_critic'].DreamerActorCritic,
-                              sys.modules['minidreamer.models.exploration'].LatentDisagreementEnsemble))
-    legacy.assert_nested_equal(current, reference)
+        cfg[section].update(mlp_norm='none', mlp_activation='elu')
+    cfg['actor_critic']['critic_type'] = 'mse'
+    explicit = evaluate()
+    legacy.assert_nested_equal(omitted, explicit)
 
 
 def test_weighted_loss_formulas():
@@ -218,3 +217,73 @@ def test_weighted_loss_formulas():
 def test_layernorm():
     norm = make_norm('layernorm', 8)
     assert isinstance(norm, nn.LayerNorm) and norm.eps == 1e-4
+
+
+@pytest.mark.parametrize('transform', [symlog, symexp])
+def test_transform_derivative_at_zero(transform):
+    x = torch.tensor(0., requires_grad=True)
+    transform(x).backward()
+    assert x.grad.item() == 1.
+
+
+@pytest.mark.parametrize('bound', [None, '20', True, [], 0, -1, float('nan'), float('inf')])
+def test_symexp_invalid_bound(bound):
+    with pytest.raises(ValueError):
+        symexp(torch.tensor(0.), max_abs=bound)
+
+
+@pytest.mark.parametrize('dtype', [torch.int64, torch.bool, torch.complex64, 'float32'])
+def test_symexp_invalid_output_dtype(dtype):
+    with pytest.raises(ValueError):
+        symexp(torch.tensor(0.), dtype=dtype)
+
+
+def test_symexp_default_integer_dtype():
+    with pytest.raises(ValueError):
+        symexp(torch.tensor(0))
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_half_critic_extreme_logits(sign):
+    critic = ValueCritic(8, hidden_dim=16, critic_type='twohot').half()
+    with torch.no_grad():
+        critic.net[-1].bias.fill_(-100.)
+        critic.net[-1].bias[0 if sign < 0 else -1] = 100.
+    values = critic(torch.ones(2, 8, dtype=torch.float16))
+    assert values.dtype == torch.float16 and torch.isfinite(values).all()
+    assert torch.equal(values, torch.full_like(values, sign * torch.finfo(torch.float16).max))
+    wide = symexp(torch.tensor([-20., 20.]), dtype=torch.float64)
+    assert wide.dtype == torch.float64 and torch.isfinite(wide).all()
+
+
+@pytest.mark.parametrize('mode', ['mse', 'twohot'])
+def test_loss_detaches_targets(mode):
+    critic = ValueCritic(8, hidden_dim=16, critic_type=mode)
+    targets = torch.ones(3, requires_grad=True)
+    critic.compute_loss(torch.ones(3, 8), targets, torch.ones(3)).backward()
+    assert targets.grad is None
+    assert any(p.grad is not None for p in critic.parameters())
+
+
+def test_twohot_rollout_single_critic_forward(config):
+    wm, ac, _ = legacy.models(config)
+    # Exercise nonuniform predictions and nonzero hidden gradients.
+    with torch.no_grad():
+        ac.critic.net[-1].weight.normal_(std=.01)
+    calls = []
+    handle = ac.critic.net.register_forward_hook(lambda *args: calls.append(True))
+    try:
+        out = ac.imagine_rollout(wm, wm.initial_state(3))
+    finally:
+        handle.remove()
+    assert len(calls) == 1
+    features, targets, weights = out['features'][:-1], out['lambda_returns'], out['alive_weights']
+    assert torch.equal(out['critic_values'], ac.critic(features))
+    expected_loss = ac.critic.compute_loss(features, targets, weights)
+    assert torch.equal(out['critic_loss'], expected_loss)
+    params = tuple(ac.critic.parameters())
+    actual_grad = torch.autograd.grad(out['critic_loss'], params)
+    expected_grad = torch.autograd.grad(expected_loss, params)
+    for actual, expected in zip(actual_grad, expected_grad):
+        assert torch.equal(actual, expected)
+    assert not out['critic_values'].requires_grad
