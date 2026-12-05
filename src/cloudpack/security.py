@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import ipaddress
+import re
+import stat
+import urllib.parse
+from pathlib import Path, PurePosixPath
+from typing import Any, Iterable
+
+ALLOWED_PUBLIC_KEY_NAMES = frozenset({"PUBLIC_KEY", "SSH_PUBLIC_KEY"})
+
+
+SENSITIVE_KEY_SUBSTRINGS = (
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE_KEY",
+    "API_KEY",
+    "ACCESS_KEY",
+    "AUTH",
+    "CREDENTIAL",
+    "DSN",
+)
+
+
+_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[^\s\"',;]+")
+
+
+_PRIVATE_KEY_BLOCK_PATTERN = re.compile(
+    r"-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 _-]*PRIVATE KEY-----|$)"
+)
+
+
+_RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+_POD_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+_ALLOWED_PUBLIC_KEY_PREFIXES = (
+    "ssh-ed25519 ",
+    "ssh-rsa ",
+    "ecdsa-sha2-nistp",
+    "sk-ssh-ed25519@openssh.com ",
+    "sk-ecdsa-sha2-nistp256@openssh.com ",
+)
+
+
+_ALLOWED_PUBLIC_KEY_EXACT_TYPES = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    }
+)
+
+
+_ECDSA_KEY_TYPE_PATTERN = re.compile(r"^ecdsa-sha2-nistp(?:256|384|521)$")
+
+
+_HOSTNAME_PATTERN = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+_SSH_USER_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+_SAFE_REMOTE_PATH_PATTERN = re.compile(r"^/[A-Za-z0-9/._-]+$")
+
+
+RESERVED_JOB_NAMES = frozenset({
+    "logs", "multi_job_status.json", "remote_runpod_job.json", "pack_status.json", ".cloudpack",
+})
+
+
+def is_sensitive_manifest_key(key: str) -> bool:
+    normalized = key.upper()
+    if normalized in ALLOWED_PUBLIC_KEY_NAMES:
+        return False
+    return any(marker in normalized for marker in SENSITIVE_KEY_SUBSTRINGS)
+
+
+def scrub_secrets(text: str, *, secrets: Iterable[str] = ()) -> str:
+    scrubbed = text
+    for secret in secrets:
+        if secret:
+            scrubbed = scrubbed.replace(secret, "<redacted>")
+    scrubbed = _PRIVATE_KEY_BLOCK_PATTERN.sub("<redacted>", scrubbed)
+    scrubbed = _BEARER_PATTERN.sub(r"\1<redacted>", scrubbed)
+    return scrubbed
+
+
+def redact_for_manifest(value: Any, *, secrets: Iterable[str] = ()) -> Any:
+    secret_list = tuple(secret for secret in secrets if secret)
+    if isinstance(value, dict):
+        return {
+            key: "<redacted>"
+            if is_sensitive_manifest_key(str(key))
+            else redact_for_manifest(item, secrets=secret_list)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_for_manifest(item, secrets=secret_list) for item in value]
+    if isinstance(value, tuple):
+        return [redact_for_manifest(item, secrets=secret_list) for item in value]
+    if isinstance(value, str):
+        return scrub_secrets(value, secrets=secret_list)
+    return value
+
+
+def validate_run_name(run_name: str) -> str:
+    if not isinstance(run_name, str) or not _RUN_NAME_PATTERN.fullmatch(run_name):
+        raise ValueError(
+            f"Invalid run_name {run_name!r}; must match {_RUN_NAME_PATTERN.pattern!r}."
+        )
+    return run_name
+
+
+def validate_pod_id(pod_id: str) -> str:
+    if not isinstance(pod_id, str) or not _POD_ID_PATTERN.fullmatch(pod_id):
+        raise ValueError(
+            f"Invalid RunPod pod_id {pod_id!r}; must match {_POD_ID_PATTERN.pattern!r}."
+        )
+    return pod_id
+
+
+def validate_ssh_host(host: str) -> str:
+    if not isinstance(host, str) or not host or host.startswith("-"):
+        raise ValueError(f"Invalid SSH host: {host!r}")
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    if len(host) <= 253 and _HOSTNAME_PATTERN.fullmatch(host):
+        return host
+    raise ValueError(f"Invalid SSH host: {host!r}")
+
+
+def validate_ssh_port(port: int) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid SSH port: {port!r}; expected integer in 1..65535.")
+    return port
+
+
+def validate_ssh_user(user: str) -> str:
+    if not isinstance(user, str) or not _SSH_USER_PATTERN.fullmatch(user):
+        raise ValueError(
+            f"Invalid SSH user {user!r}; must match {_SSH_USER_PATTERN.pattern!r}."
+        )
+    return user
+
+
+def validate_remote_path(path: str, *, name: str = "remote path") -> str:
+    if not isinstance(path, str) or not _SAFE_REMOTE_PATH_PATTERN.fullmatch(path):
+        raise ValueError(
+            f"Invalid {name} {path!r}; must be an absolute POSIX path containing only safe characters."
+        )
+    if ".." in PurePosixPath(path).parts:
+        raise ValueError(f"Invalid {name} {path!r}; '..' path traversal is not allowed.")
+    return path
+
+
+def validate_api_base(api_base: str) -> str:
+    if not isinstance(api_base, str) or not api_base.strip():
+        raise ValueError("RunPod API base URL must be a non-empty https:// URL.")
+    parsed = urllib.parse.urlparse(api_base)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError(
+            f"RunPod API base URL must use https:// with a valid hostname, got {api_base!r}."
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("RunPod API base URL must not embed credentials.")
+    return api_base.rstrip("/")
+
+
+def expand_path(path: str | Path) -> Path:
+    return Path(path).expanduser()
+
+
+def require_mapping(value: Any, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be a mapping.")
+    return value
+
+
+def validate_public_key(content: str, *, source: str = "SSH public key") -> str:
+    stripped = content.strip()
+    if not stripped:
+        raise ValueError(f"{source} is empty.")
+    if "\n" in stripped or "\r" in stripped:
+        raise ValueError(f"{source} must be a single-line OpenSSH public key.")
+    if "PRIVATE KEY" in stripped.upper():
+        raise ValueError(f"{source} contains a PRIVATE KEY marker; refusing to use a private key as a public key.")
+    if not stripped.startswith(_ALLOWED_PUBLIC_KEY_PREFIXES):
+        raise ValueError(
+            f"{source} does not start with a recognized OpenSSH public-key prefix."
+        )
+    parts = stripped.split()
+    if len(parts) < 2:
+        raise ValueError(f"{source} is missing its base64 key blob.")
+    key_type, key_blob = parts[0], parts[1]
+    if key_type not in _ALLOWED_PUBLIC_KEY_EXACT_TYPES and not _ECDSA_KEY_TYPE_PATTERN.fullmatch(key_type):
+        raise ValueError(f"{source} has an unsupported OpenSSH public-key type {key_type!r}.")
+    try:
+        decoded = base64.b64decode(key_blob.encode("ascii"), validate=True)
+    except (ValueError, binascii.Error, UnicodeEncodeError) as exc:
+        raise ValueError(f"{source} does not contain a valid base64 key blob.") from exc
+    if not decoded:
+        raise ValueError(f"{source} has an empty key blob.")
+    return stripped
+
+
+def read_public_key(path: str | Path, *, required: bool) -> str:
+    expanded = expand_path(path)
+    if expanded.exists():
+        raw = expanded.read_text(encoding="utf-8")
+        return validate_public_key(raw, source=f"SSH public key '{expanded}'")
+    if required:
+        raise FileNotFoundError(f"SSH public key not found: {expanded}")
+    return f"<contents of {expanded}>"
+
+
+def require_private_key(path: str | Path) -> Path:
+    expanded = expand_path(path)
+    if not expanded.exists():
+        raise FileNotFoundError(f"SSH private key not found: {expanded}")
+    st = expanded.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"SSH private key must be a regular file: {expanded}")
+    mode = stat.S_IMODE(st.st_mode)
+    if (mode & 0o077) != 0:
+        raise PermissionError(
+            f"SSH private key '{expanded}' has overly permissive mode {oct(mode)}; "
+            "remove group and other permissions (e.g. chmod 600)."
+        )
+    return expanded
+
+
+# Descriptive public aliases; legacy spellings remain available to the facade.
+SENSITIVE_KEY_MARKERS = SENSITIVE_KEY_SUBSTRINGS
+BEARER_TOKEN_PATTERN = _BEARER_PATTERN
+PRIVATE_KEY_BLOCK_PATTERN = _PRIVATE_KEY_BLOCK_PATTERN
+validate_https_url = validate_api_base
