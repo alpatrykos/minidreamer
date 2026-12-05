@@ -115,6 +115,7 @@ def test_limits_disk_and_security():
 def test_secrets_and_manifest(tmp_path):
     registry = SecretRegistry(['explicit-value'])
     registry.register_env({'WANDB_API_KEY': 'env-value'})
+    registry.register_env(['TOKEN=list-value'])
     value = registry.redact_object({'echo': ['TOKEN=list-value'], 'text': 'list-value env-value explicit-value',
         'error': RuntimeError('Bearer abc'), 'key': '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----'})
     assert all(v not in json.dumps(value) for v in ('list-value', 'env-value', 'explicit-value', 'abc'))
@@ -191,3 +192,94 @@ def test_telemetry():
     with pytest.raises(ValueError): parse_telemetry_status(raw, max_bytes=2)
     data['phase'] = 'bad'
     with pytest.raises(ValueError): parse_telemetry_status(json.dumps(data))
+
+
+def test_redactor_untrusted_text_never_registers_secrets():
+    reg = SecretRegistry(['real-secret'])
+    assert reg.redact_text('auth_retry=1') == 'auth_retry=1'
+    assert reg.redact_text('exit=1 real-secret') == 'exit=1 <redacted>'
+    assert reg.redact_object(['AUTH=e']) == ['AUTH=<redacted>']
+    assert reg.redact_text('seed1') == 'seed1'
+    assert reg.redact_object({'last_line': 'AUTH=e'}) == {'last_line': 'AUTH=e'}
+    reg.register_env(['not an ENV_KEY=seed', 'TOKEN=registered'])
+    assert reg.redact_text('seed registered') == 'seed <redacted>'
+    data = dict(schema=1, phase='running', jobs=[dict(name='seed1', state='running', exit_code=None,
+        started_at=1, finished_at=None, last_line='AUTH=e')], heartbeat_at=1,
+        stop_reason='auth_retry=1', disk_free_gb=1, gpu_util_percent=[], pruned_files=0)
+    status = parse_telemetry_status(json.dumps(data), redactor=reg)
+    assert status.jobs[0].last_line == 'AUTH=e'
+    assert reg.redact_text('last_line seed1') == 'last_line seed1'
+
+
+@pytest.mark.parametrize('bad', ['telemetry', b'bytes', {'key': 'value'}])
+def test_collection_conversion_rejects_non_sequences(bad):
+    with pytest.raises(ValueError): SyncPass.from_mapping({'classes': bad})
+    with pytest.raises(ValueError): SecurityPolicy.from_mapping({'reserved_job_names': bad})
+    with pytest.raises(ValueError): SecurityPolicy.from_mapping({'sensitive_key_markers': bad})
+
+
+def test_custom_pack_policy_in_run_spec(tmp_path):
+    pack = PackSpec(tuple(JobSpec(f'job{i}', ('true',)) for i in range(9)))
+    policy = SecurityPolicy(max_jobs=10)
+    pack.validate(policy=policy)
+    spec = RunSpec('run', 'prefix', 'fake', {}, 'image', FallbackPolicy('SECURE', 1, (ResourceRung('GPU'),)),
+        BudgetPolicy(150, 2), pack, minimal_policy(CLASSES), policy,
+        RemoteLayout('/workspace', '/workspace/run'), tmp_path, tmp_path)
+    spec.validate()
+    from dataclasses import asdict
+    assert len(RunSpec.from_mapping(asdict(spec)).pack.jobs) == 9
+    with pytest.raises(ValueError): replace(spec, security=SecurityPolicy()).validate()
+
+
+@pytest.mark.parametrize('rate', [-1, 0, float('nan'), float('inf'), True, 10])
+def test_refused_budget_plan_is_valid(rate):
+    result = BudgetPolicy(150, 2.25).plan(hourly_usd=rate, expected_minutes=None, balance_usd=100)
+    assert result.refusal
+    result.validate()
+
+
+@pytest.mark.parametrize('changes', [dict(mtime=True), dict(mtime='bad'), dict(mtime=float('nan')), dict(artifact_class=4)])
+def test_inventory_strict_fields(changes):
+    with pytest.raises(ValueError): Inventory((InventoryEntry('j/a', 1, 'j', **changes),)).validate()
+
+
+def test_inventory_case_collisions():
+    with pytest.raises(ValueError):
+        Inventory((InventoryEntry('j/A', 1, 'j'), InventoryEntry('j/a', 1, 'j'))).validate()
+
+
+def test_review_validation_polish():
+    for key in ('cloud-type', 'security-tier', 'max-hourly-usd'):
+        with pytest.raises(ValueError): ResourceRung('gpu', extra={key: 'x'}).validate()
+    for value in (ResourceRung(' '), FallbackPolicy(' ', 1, (ResourceRung('gpu'),)), ArtifactClass(' ', ('*',))):
+        with pytest.raises(ValueError): value.validate()
+    for policy in (SecurityPolicy(job_name_pattern=1), SecurityPolicy(sensitive_key_markers=('',))):
+        with pytest.raises(ValueError): policy.validate()
+    registry = SecretRegistry(policy=SecurityPolicy(sensitive_key_markers=('KEY',)))
+    registry.register_env({'PUBLIC_KEY': 'public', 'SSH_PUBLIC_KEY': 'public2'})
+    assert registry.redact_object({'PUBLIC_KEY': 'public'}) == {'PUBLIC_KEY': 'public'}
+    assert registry.redact_text('public2') == 'public2'
+    with pytest.raises(ValueError): builtin_policy(classes=(ArtifactClass('telemetry', ()),))
+    with pytest.raises(ValueError): check_local_disk_preflight('.', estimate_gb=True)
+
+
+def test_ledger_preserves_unverified_rungs(tmp_path):
+    ledger = RunLedger(tmp_path / 'ledger')
+    ledger.intent('run', 'fake', 'name', 10)
+    ledger.created('run', 'rung1', .8)
+    ledger.terminated('run', 'rung1', verified=False)
+    with ledger.path.open('a') as stream: stream.write('\n')
+    ledger.created('run', 'rung2', .9)
+    ledger.terminated('run', 'rung2', verified=True)
+    assert [entry.instance_id for entry in ledger.open_entries()] == ['rung1']
+
+
+@pytest.mark.parametrize('bad', [['a'], 1, None])
+def test_telemetry_validates_before_redacting(bad):
+    class MustNotRedact:
+        def redact_text(self, value):
+            raise AssertionError('invalid schema reached redactor')
+    data = dict(schema=1, phase='running', jobs=[dict(name='job', state='running', exit_code=None,
+        started_at=1, finished_at=None, last_line=bad)], heartbeat_at=1,
+        stop_reason=None, disk_free_gb=1, gpu_util_percent=[], pruned_files=0)
+    with pytest.raises(ValueError): parse_telemetry_status(json.dumps(data), redactor=MustNotRedact())

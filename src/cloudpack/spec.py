@@ -49,7 +49,11 @@ class FallbackPolicy(Validated):
     security_tier: str                          # e.g. "SECURE". One value for the whole ladder, on purpose.
     max_hourly_usd: float                       # hard ceiling for every rung
     ladder: tuple[ResourceRung, ...]            # tried in order
+    on_exhausted: Literal["abort", "retry"] = "abort"
+    retry_interval_seconds: int = 120
+    retry_budget_minutes: float = 0.0           # total time allowed to re-walk the ladder
     allow_cross_gpu_fallback: bool = False
+
     def expanded_rungs(self, *, minimum_volume_gb=0):
         self.validate()
         primary = self.ladder[0].gpu_type
@@ -66,9 +70,6 @@ class FallbackPolicy(Validated):
         result.validate()
         return result
 
-    on_exhausted: Literal["abort", "retry"] = "abort"
-    retry_interval_seconds: int = 120
-    retry_budget_minutes: float = 0.0           # total time allowed to re-walk the ladder
 
 
 @dataclass(frozen=True)

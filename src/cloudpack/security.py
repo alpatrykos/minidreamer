@@ -270,6 +270,9 @@ class SecurityPolicy:
         if not isinstance(data, Mapping):
             raise ValueError('security policy must be a mapping')
         values = dict(data)
+        for name in ('reserved_job_names', 'snapshot_excluded_dirs', 'sensitive_key_markers'):
+            if name in values and isinstance(values[name], (str, bytes, Mapping)):
+                raise ValueError('expected collection for ' + name)
         for name in ('reserved_job_names', 'snapshot_excluded_dirs'):
             if name in values:
                 values[name] = frozenset(values[name])
@@ -288,6 +291,10 @@ class SecurityPolicy:
         for value in (self.max_jobs, self.max_status_bytes, self.max_inventory_entries):
             if type(value) is not int or value <= 0:
                 raise ValueError('security limits must be positive integers')
+        if not isinstance(self.job_name_pattern, str):
+            raise ValueError('invalid job name pattern')
+        if any(not isinstance(m, str) or not m for m in self.sensitive_key_markers):
+            raise ValueError('invalid sensitive marker')
         try:
             re.compile(self.job_name_pattern)
         except re.error as error:
@@ -333,41 +340,39 @@ class SecretRegistry:
             self._secrets.add(value)
 
     def _sensitive(self, key):
-        return any(marker.upper() in str(key).upper() for marker in self.policy.sensitive_key_markers)
+        key = str(key).upper()
+        return key not in ALLOWED_PUBLIC_KEY_NAMES and any(
+            marker.upper() in key for marker in self.policy.sensitive_key_markers)
+
+    def _env_pair(self, value):
+        if isinstance(value, str) and '=' in value:
+            key, secret = value.split('=', 1)
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) and self._sensitive(key):
+                return key, secret
+        return None
 
     def register_env(self, env):
         if isinstance(env, Mapping):
             for key, value in env.items():
-                if self._sensitive(key):
+                if isinstance(key, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) and self._sensitive(key):
                     self.register(value)
-                self._discover(value)
-        else:
-            self._discover(env)
-
-    def _discover(self, value):
-        if isinstance(value, Mapping):
-            self.register_env(value)
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-            for item in value:
-                self._discover(item)
-        elif isinstance(value, str) and '=' in value:
-            key, secret = value.split('=', 1)
-            if self._sensitive(key):
-                self.register(secret)
+        elif isinstance(env, Sequence) and not isinstance(env, (str, bytes)):
+            for item in env:
+                pair = self._env_pair(item)
+                if pair:
+                    self.register(pair[1])
 
     def redact_text(self, text):
-        text = str(text)
-        self._discover(text)
-        return scrub_secrets(text, secrets=sorted(self._secrets, key=len, reverse=True))
+        return scrub_secrets(str(text), secrets=sorted(self._secrets, key=len, reverse=True))
 
     def redact_object(self, value):
-        self._discover(value)
         def visit(item):
             if isinstance(item, Mapping):
-                return {self.redact_text(k): '<redacted>' if self._sensitive(k) else visit(v)
+                return {k: '<redacted>' if self._sensitive(k) else visit(v)
                         for k, v in item.items()}
             if isinstance(item, Sequence) and not isinstance(item, (str, bytes)):
-                return [visit(v) for v in item]
+                return [f'{pair[0]}=<redacted>' if (pair := self._env_pair(v)) else visit(v)
+                        for v in item]
             if isinstance(item, (str, BaseException)):
                 return self.redact_text(item)
             return item

@@ -112,22 +112,31 @@ class RunLedger:
     def open_entries(self):
         if not self.path.exists():
             return []
-        entries = {}
+        entries, intents = {}, {}
         lines = self.path.read_text().splitlines()
         for i, line in enumerate(lines):
+            if not line.strip():
+                continue
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
-                if i == len(lines) - 1:
+                if not any(v.strip() for v in lines[i + 1:]):
                     break  # interrupted final append cannot close a run
                 raise
             run_id = event['run_id']
-            previous = entries.get(run_id, LedgerEntry(run_id))
-            data = asdict(previous)
-            data.update({k: v for k, v in event.items() if k in data})
-            if event['event'] != 'terminated':
-                data['verified'] = False
-            elif event.get('instance_id') != previous.instance_id:
-                data = asdict(previous)
-            entries[run_id] = LedgerEntry(**data)
+            if event['event'] == 'intent':
+                intents[run_id] = LedgerEntry(**{k: v for k, v in event.items()
+                                               if k in LedgerEntry.__dataclass_fields__})
+                entries[(run_id, None)] = intents[run_id]
+            elif event['event'] == 'created':
+                entries.pop((run_id, None), None)
+                data = asdict(intents.get(run_id, LedgerEntry(run_id)))
+                data.update(instance_id=event['instance_id'], hourly_usd=event['hourly_usd'], verified=False)
+                entries[(run_id, event['instance_id'])] = LedgerEntry(**data)
+            elif event['event'] == 'terminated':
+                key = (run_id, event['instance_id'])
+                if key in entries:
+                    data = asdict(entries[key])
+                    data['verified'] = event['verified']
+                    entries[key] = LedgerEntry(**data)
         return [entry for entry in entries.values() if not entry.verified]

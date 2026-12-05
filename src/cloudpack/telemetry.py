@@ -1,5 +1,5 @@
 """Bounded, redacted telemetry at the trust boundary."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from typing import Literal
 from .validation import Validated
@@ -52,17 +52,25 @@ def parse_telemetry_status(raw_bytes_or_text, *, max_bytes=1 << 20, redactor=Non
     try:
         data = json.loads(raw.decode('utf-8', errors='replace') if isinstance(raw, bytes) else raw)
         redactor = redactor or SecretRegistry()
-        data = redactor.redact_object(data)
+        original_lines = [job['last_line'] for job in data['jobs']]
+        original_reason = data.get('stop_reason')
         for job in data['jobs']:
+            if not isinstance(job['last_line'], str):
+                raise ValueError('last_line must be a string')
             job['last_line'] = clean_text(job['last_line'])[-300:]
         if data.get('stop_reason') is not None:
+            if not isinstance(data['stop_reason'], str):
+                raise ValueError('stop_reason must be a string')
             data['stop_reason'] = clean_text(data['stop_reason'])
         status = TelemetryStatus.from_mapping(data)
         if status.schema != 1:
             raise ValueError('unsupported schema')
         from .security import SecurityPolicy
         SecurityPolicy().validate_job_names_unique(j.name for j in status.jobs)
-        return status
+        return replace(status, jobs=tuple(replace(j, last_line=clean_text(
+            redactor.redact_text(original))[-300:]) for j, original in zip(status.jobs, original_lines)),
+            stop_reason=None if status.stop_reason is None else clean_text(
+                redactor.redact_text(original_reason)))
     except (TypeError, KeyError, AttributeError) as error:
         raise ValueError('invalid telemetry schema') from error
 

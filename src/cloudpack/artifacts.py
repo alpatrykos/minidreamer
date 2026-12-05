@@ -32,9 +32,11 @@ class Inventory:
             if entry.relpath is not None:
                 security.validate_artifact_relpath(entry.relpath)
             if (type(entry.size_bytes) is not int or entry.size_bytes < 0
-                    or not math.isfinite(entry.mtime) or entry.path in seen):
+                    or type(entry.mtime) not in (int, float) or not math.isfinite(entry.mtime)
+                    or (entry.artifact_class is not None and not isinstance(entry.artifact_class, str))
+                    or entry.path.casefold() in seen):
                 raise ValueError('invalid or duplicate inventory entry')
-            seen.add(entry.path)
+            seen.add(entry.path.casefold())
 
     @classmethod
     def from_mapping(cls, data, *, security=None):
@@ -101,14 +103,15 @@ def builtin_policy(name='essential', *, classes):
     retention = (RetentionRule('milestones', 1),) if name in ('minimal', 'essential') and 'milestones' in names else ()
     if name == 'essential' and 'milestones' in names:
         passes.append(SyncPass(('milestones',), only_unfinished_jobs=True, keep_newest=1))
-        retention = (RetentionRule('milestones', 1),)
     elif name == 'full':
         passes.append(SyncPass(('*',), required=False))
     elif name != 'minimal' and name != 'essential':
         raise ValueError('unknown built-in policy')
     if not passes:
         raise ValueError('built-in policy requires telemetry or final classes')
-    return ArtifactSyncPolicy(name, classes, tuple(passes), remote_retention=retention)
+    policy = ArtifactSyncPolicy(name, classes, tuple(passes), remote_retention=retention)
+    policy.validate()
+    return policy
 
 
 def minimal_policy(classes):

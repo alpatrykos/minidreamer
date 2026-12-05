@@ -19,7 +19,7 @@ def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
             number(value, name)
     balance = balance_usd if balance_usd is not None else policy.assumed_balance_usd
     if type(hourly_usd) not in (int, float) or not math.isfinite(hourly_usd) or hourly_usd <= 0:
-        return BudgetPlan(hourly_usd, 0, 0, 0, None, balance, 'invalid hourly rate')
+        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate')
     ttl = min(policy.max_wall_minutes, policy.max_run_usd / hourly_usd * 60)
     stop = ttl - policy.sync_reserve_minutes
     worst = hourly_usd * ttl / 60
@@ -35,11 +35,11 @@ def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
         refusal = 'unknown balance'
     elif balance is not None and balance - worst < policy.min_balance_reserve_usd:
         refusal = 'insufficient balance reserve'
-    return BudgetPlan(hourly_usd, ttl, stop, worst, expected, balance, refusal)
+    return BudgetPlan(hourly_usd, ttl, max(0.0, stop), worst, expected, balance, refusal)
 
 
 def check_local_disk_preflight(path, *, estimate_gb, safety_factor=1.25, local_min_free_gb=5,
                                disk_usage=shutil.disk_usage):
-    if any(not math.isfinite(x) or x < 0 for x in (estimate_gb, safety_factor, local_min_free_gb)):
+    if any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in (estimate_gb, safety_factor, local_min_free_gb)):
         raise ValueError('invalid disk estimate')
     return disk_usage(path).free / 1e9 >= estimate_gb * safety_factor + local_min_free_gb
