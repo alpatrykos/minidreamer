@@ -220,10 +220,22 @@ def test_layernorm():
 
 
 @pytest.mark.parametrize('transform', [symlog, symexp])
-def test_transform_derivative_at_zero(transform):
-    x = torch.tensor(0., requires_grad=True)
-    transform(x).backward()
-    assert x.grad.item() == 1.
+@pytest.mark.parametrize('dtype', [torch.float32, torch.float16, torch.bfloat16])
+def test_transform_derivative_at_zero(transform, dtype):
+    x = torch.tensor([0., -0.], dtype=dtype, requires_grad=True)
+    y = transform(x)
+    torch.testing.assert_close(y, torch.zeros_like(x))
+    y.sum().backward()
+    torch.testing.assert_close(x.grad, torch.ones_like(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('transform', [symlog, symexp])
+def test_transform_derivative_on_both_sides(transform):
+    x = torch.tensor([-2., -.5, .5, 2.], requires_grad=True)
+    transform(x).sum().backward()
+    magnitude = x.detach().abs()
+    expected = (1 + magnitude).reciprocal() if transform is symlog else magnitude.exp()
+    torch.testing.assert_close(x.grad, expected)
 
 
 @pytest.mark.parametrize('bound', [None, '20', True, [], 0, -1, float('nan'), float('inf')])
