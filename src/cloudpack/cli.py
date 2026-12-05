@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from .lifecycle import RunController
 from .manifest import RunLedger
@@ -71,7 +72,8 @@ def main(argv=None, *, provider=None, ledger=None):
             instance_id = manifest['instance']['id']
             endpoint = provider.wait_endpoint(instance_id, user=spec.ssh_user, timeout_s=60, poll_s=5)
             with tempfile.TemporaryDirectory() as directory:
-                transport = OpenSshTransport(endpoint, spec.ssh_private_key, run_dir=directory)
+                transport = OpenSshTransport(endpoint, spec.ssh_private_key, run_dir=directory,
+                                             host_key_mode=spec.security.host_key_mode)
                 controller = RunController(spec, provider, transport, redactor=redactor)
                 controller.manifest = JsonManifestStore(args.manifest, redactor=redactor)
                 controller.supervisor = SupervisorClient(transport, spec.layout.run_dir + '/supervisor.py', spec.layout.run_dir, security=spec.security, redactor=redactor)
@@ -94,7 +96,7 @@ def main(argv=None, *, provider=None, ledger=None):
                     ledger.terminated(entry.run_id, entry.instance_id, verified=True)
             entries = ledger.open_entries()
             output({'active_count': len(instances), 'instances': [dict(id=i.id, name=i.name,
-                ledgered=any(e.instance_id == i.id or e.instance_name == i.name for e in entries)) for i in instances],
+                ledgered=any(e.provider == args.provider and (e.instance_id == i.id or e.instance_name == i.name) for e in entries)) for i in instances],
                 'open_ledger_count': len(entries)})
             return 1 if instances else 0
         for instance in instances:
@@ -107,11 +109,31 @@ def main(argv=None, *, provider=None, ledger=None):
                 created = instance.raw.get('createdAt')
                 if not created:
                     continue
-                age = (datetime.now(timezone.utc) - datetime.fromisoformat(created.replace('Z', '+00:00'))).total_seconds() / 60
+                try:
+                    if not isinstance(created, str):
+                        raise TypeError('createdAt must be text')
+                    dt = datetime.fromisoformat(created.replace('Z', '+00:00'))
+                    if dt.tzinfo is None:
+                        continue
+                    age = (datetime.now(timezone.utc) - dt).total_seconds() / 60
+                except (ValueError, TypeError):
+                    continue
                 if age < args.older_than:
                     continue
-            provider.destroy(instance.id)
-            verified = not any(i.id == instance.id for i in provider.list_instances(args.prefix))
+            verified = False
+            for attempt in range(4):
+                try:
+                    provider.destroy(instance.id)
+                except Exception as error:
+                    output({'destroy_error': str(error), 'instance_id': instance.id})
+                try:
+                    verified = not any(i.id == instance.id for i in provider.list_instances(args.prefix))
+                except Exception as error:
+                    output({'verification_error': str(error), 'instance_id': instance.id})
+                if verified:
+                    break
+                if attempt < 3:
+                    time.sleep(2 ** attempt)
             for entry in matches:
                 ledger.terminated(entry.run_id, entry.instance_id, verified=verified)
             if not verified:

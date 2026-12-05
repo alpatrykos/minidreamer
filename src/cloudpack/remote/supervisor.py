@@ -538,7 +538,9 @@ def main():
             boot = Path('/run/cloudpack-deadline')
             try:
                 previous_boot = int(boot.read_text())
-                boot.write_text(str(min(previous_boot, epoch)))
+                # A JSON integer is also the plain digits the boot shell reads.
+                # The job deadline may be earlier to reserve time for syncing.
+                atomic(boot, int(min(previous_boot, args.epoch)))
             except (OSError, ValueError):
                 pass
         return {'deadline_epoch': epoch}

@@ -57,3 +57,25 @@ def test_real_16_step_trainer_artifact_class_drift(tmp_path):
             matches=[c.name for c in app.ARTIFACT_CLASSES if any(fnmatchcase(rel,p) for p in c.patterns)]
             assert len(matches)==1,(rel,matches)
             if path in periodic: assert matches==['milestones']
+
+
+def test_strict_host_key_and_null_config_blocks(tmp_path):
+    args=arguments(tmp_path)
+    config={k:None for k in ('pod','ssh','training','fallback','budget','artifacts')}
+    spec=app.build_run_spec(args,config,Path.cwd())
+    assert spec.security.host_key_mode=='tofu_per_run'
+    config['ssh']={'strict_host_key_checking':True}
+    assert app.build_run_spec(args,config,Path.cwd()).security.host_key_mode=='user_known_hosts'
+
+
+def test_world_model_seed_rejected_locally(tmp_path):
+    args=arguments(tmp_path);args.train_script='src/train_world_model.py';args.seeds='1'
+    with pytest.raises(ValueError,match='seeded jobs require'):app.build_run_spec(args,{},Path.cwd())
+
+
+def test_invalid_engine_environment_is_rejected(monkeypatch,tmp_path):
+    monkeypatch.setenv('MINIDREAMER_REMOTE_ENGINE','cloudpak')
+    with pytest.raises(SystemExit) as error:arguments(tmp_path)
+    assert error.value.code==2
+    args=runpod.build_arg_parser().parse_args(['--engine','legacy','--remote-config','unused','--output-dir',str(tmp_path)])
+    assert args.engine=='legacy'

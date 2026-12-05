@@ -231,22 +231,30 @@ class RunPodProvider:
         self.opener = getattr(opener, 'open', opener) or urllib.request.build_opener(_NoRedirectHandler()).open
 
     def request(self, method, path, payload=None):
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise AuthError('RUNPOD_API_KEY is required')
         req = urllib.request.Request(self.api_base + path, method=method,
             data=None if payload is None else json.dumps(payload).encode(),
-            headers={'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json'})
+            headers={'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json',
+                     'User-Agent': 'cloudpack/0.1'})
         try:
             with self.opener(req, timeout=60) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise ProviderError('provider response too large')
                 if not 200 <= response.status < 300:
+                    if method == 'DELETE' and response.status == 404:
+                        return {}
                     self._error(response.status, raw.decode(errors='replace'))
                 data = json.loads(raw) if raw else {}
                 if isinstance(data, dict) and data.get('error'):
                     self._error(400, str(data['error']))
                 return data
         except urllib.error.HTTPError as error:
-            self._error(error.code, error.read(65536).decode(errors='replace'))
+            if method == 'DELETE' and error.code == 404:
+                return {}
+            body = error.read(65536).decode(errors='replace') if error.fp is not None else str(error.reason)
+            self._error(error.code, body)
         except (OSError, ValueError) as error:
             raise ProviderError(self.redactor.redact_text(error)) from None
 
@@ -255,6 +263,10 @@ class RunPodProvider:
         kind = ProviderError
         if status in (401, 403):
             kind = AuthError
+        elif status == 429:
+            kind = ProviderError
+        elif status == 402:
+            kind = InsufficientFunds
         elif any(s in text for s in ('insufficient funds', 'insufficient balance', 'not enough balance')):
             kind = InsufficientFunds
         elif any(s in text for s in ('out of stock', 'out-of-stock', 'unavailable gpu', 'gpu unavailable',
@@ -269,23 +281,27 @@ class RunPodProvider:
     def boot_command(ttl_seconds):
         if type(ttl_seconds) is not int or ttl_seconds <= 0:
             raise ValueError('TTL must be positive')
-        return ('mkdir -p /run/sshd /root/.ssh /etc/ssh/sshd_config.d; chmod 700 /root/.ssh; '
+        return ('( f=/run/cloudpack-deadline; echo $(( $(date +%s) + ' + str(ttl_seconds) + ' )) > "$f"; '
+                'while :; do d=$(cat "$f" 2>/dev/null) || break; case "$d" in ""|*[!0-9]*) break;; esac; '
+                '[ "$(date +%s)" -lt "$d" ] || break; sleep 20; done; '
+                'runpodctl remove pod "$RUNPOD_POD_ID" ) & '
+                'command -v sshd >/dev/null && command -v rsync >/dev/null || '
+                '{ apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server rsync; }; '
+                'ssh-keygen -A; '
+                'mkdir -p /run/sshd /root/.ssh /etc/ssh/sshd_config.d; chmod 700 /root/.ssh; '
                 'printf "%s\\n" "$PUBLIC_KEY" > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; '
                 'printf "%s\\n" "PasswordAuthentication no" "PermitRootLogin prohibit-password" '
                 '"KbdInteractiveAuthentication no" "ChallengeResponseAuthentication no" "PubkeyAuthentication yes" '
-                '"AllowAgentForwarding no" "AllowTcpForwarding no" > /etc/ssh/sshd_config.d/00-cloudpack.conf; '
-                '/usr/sbin/sshd; '
-                '( f=/run/cloudpack-deadline; echo $(( $(date +%s) + ' + str(ttl_seconds) + ' )) > "$f"; '
-                'while :; do d=$(cat "$f" 2>/dev/null) || break; case "$d" in ""|*[!0-9]*) break;; esac; '
-                '[ "$(date +%s)" -lt "$d" ] || break; sleep 20; done; '
-                'runpodctl remove pod "$RUNPOD_POD_ID" ) & sleep infinity')
+                '"AllowAgentForwarding no" "AllowTcpForwarding no" "X11Forwarding no" > /etc/ssh/sshd_config.d/00-cloudpack.conf; '
+                '/usr/sbin/sshd; sleep infinity')
 
     def _instance(self, data):
-        rate = data.get('costPerHr', data.get('cost'))
-        if rate is not None and (type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0):
+        rate = data.get('costPerHr') if data.get('costPerHr') is not None else data.get('cost')
+        if rate is not None and (type(rate) not in (int, float) or not math.isfinite(rate) or rate < 0):
             raise ProviderError('invalid hourly rate')
-        return Instance(data.get('id', data.get('podId', '')), data.get('name', ''),
-                        str(data.get('desiredStatus', data.get('status', 'unknown'))).lower(), rate,
+        instance_id = data.get('id') if data.get('id') is not None else data.get('podId', '')
+        status = data.get('desiredStatus') if data.get('desiredStatus') is not None else data.get('status', 'unknown')
+        return Instance(instance_id, data.get('name', ''), str(status).lower(), rate,
                         self.redactor.redact_object(data))
 
     def get_balance(self):
@@ -322,13 +338,18 @@ class RunPodProvider:
     def list_instances(self, name_prefix=None):
         data = self.request('GET', '/pods')
         rows = data if isinstance(data, list) else data.get('pods', [])
-        return [i for i in map(self._instance, rows) if i.status != 'terminated'
-                and (name_prefix is None or i.name.startswith(name_prefix))]
+        selected = [row for row in rows if (name_prefix is None or row.get('name', '').startswith(name_prefix))
+                    and str(row.get('desiredStatus') if row.get('desiredStatus') is not None
+                            else row.get('status', 'unknown')).lower() != 'terminated']
+        return [self._instance(row) for row in selected]
 
     def wait_endpoint(self, instance_id, *, user='root', timeout_s=600, poll_s=5):
         until = time.monotonic() + timeout_s
         while time.monotonic() < until:
-            target = parse_ssh_target(dict(self.get(instance_id).raw), user)
+            instance = self.get(instance_id)
+            if instance.status in {'error', 'terminated', 'exited'}:
+                raise ProviderError('instance entered terminal status: ' + instance.status)
+            target = parse_ssh_target(dict(instance.raw), user)
             if target:
                 return SshEndpoint(target.host, target.port, target.user)
             time.sleep(poll_s)

@@ -852,7 +852,12 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train MiniDreamer on a RunPod GPU Pod.", allow_abbrev=False)
-    parser.add_argument('--engine', choices=('legacy', 'cloudpack'), default=os.environ.get('MINIDREAMER_REMOTE_ENGINE', 'legacy'))
+    default_engine = os.environ.get('MINIDREAMER_REMOTE_ENGINE', 'legacy')
+    def engine(value):
+        if value not in ('legacy', 'cloudpack'):
+            raise argparse.ArgumentTypeError('engine / MINIDREAMER_REMOTE_ENGINE must be legacy or cloudpack')
+        return value
+    parser.add_argument('--engine', choices=('legacy', 'cloudpack'), type=engine, default=default_engine)
     parser.add_argument('--sync-policy', choices=('minimal', 'essential', 'full'))
     parser.add_argument('--max-wall-minutes', type=float)
     parser.add_argument('--max-run-usd', type=float)

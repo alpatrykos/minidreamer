@@ -1,6 +1,11 @@
-"""Offline planning and guarded compute lifecycle orchestration."""
+"""Offline planning and guarded compute lifecycle orchestration.
+
+Signals deferred during teardown/audit intentionally return an interrupted
+RunResult with exit 130 rather than re-raising after cleanup (exit 4 takes
+precedence when teardown cannot be verified).
+"""
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib
 import json
 import signal
@@ -13,7 +18,7 @@ from .artifacts import Inventory, plan_sync, check_disk_fit
 from .budget import check_local_disk_preflight
 from .manifest import JsonManifestStore, RunLedger, atomic_write_json
 from .providers.base import InstanceRequest, CapacityUnavailable, PriceCeilingExceeded
-from .security import SecretRegistry, read_public_key
+from .security import SecretRegistry, read_public_key, require_private_key
 from .snapshot import create_source_archive, list_snapshot_files
 from .spec import SyncPass
 from .telemetry import parse_telemetry_status, render_summary
@@ -45,7 +50,7 @@ class SupervisorClient:
             argv += ['--run-dir', self.run_dir]
         result = self.transport.run([*argv, *args], timeout_s=timeout_s)
         if result.returncode:
-            raise RuntimeError(self.redactor.redact_text(result.stderr[:4096]))
+            raise RuntimeError(self.redactor.redact_text((result.stderr or result.stdout)[:4096]))
         if len(result.stdout.encode()) > self.security.max_status_bytes:
             raise ValueError('supervisor response exceeds size cap')
         data = json.loads(result.stdout)
@@ -124,6 +129,10 @@ class RunController:
     def preflight(self, directory, *, offline=False):
         s = self.spec
         s.validate()
+        if not offline:
+            self.public_key = read_public_key(s.ssh_public_key, required=True)
+            if self.transport is None:
+                require_private_key(s.ssh_private_key)
         archive = Path(directory) / 'snapshot.tar.gz'
         files = [f for f in list_snapshot_files(s.repo_root)
                  if not set(Path(f).parts) & s.security.snapshot_excluded_dirs]
@@ -138,7 +147,9 @@ class RunController:
         ladder, plans = [], []
         for rung in s.fallback.expanded_rungs(minimum_volume_gb=s.pack.remote_disk_estimate_gb):
             # Planning at the ceiling bounds cost even when REST cannot quote a rate.
-            price = rung.declared_hourly_usd or s.fallback.max_hourly_usd
+            price = None if offline else self.provider.quote(rung, s.fallback.security_tier)
+            if price is None:
+                price = rung.declared_hourly_usd if rung.declared_hourly_usd is not None else s.fallback.max_hourly_usd
             plan = s.budget.plan(hourly_usd=price, expected_minutes=s.pack.expected_minutes,
                 wall_time_factor=rung.wall_time_factor, balance_usd=balance, max_hourly_usd=s.fallback.max_hourly_usd)
             ladder.append(rung)
@@ -155,7 +166,7 @@ class RunController:
         self.signals.append(number)
         if self.state == 'SYNC' and len(self.signals) > 1:
             raise SyncInterrupted()
-        if len(self.signals) == 1 and self.state in ('PROVISION', 'CONNECT', 'UPLOAD', 'EXECUTE'):
+        if self.state == 'HOLD' or (len(self.signals) == 1 and self.state in ('PROVISION', 'CONNECT', 'UPLOAD', 'EXECUTE')):
             raise RunInterrupted()
 
     def _stop(self):
@@ -213,7 +224,7 @@ class RunController:
                 try:
                     instance = self.provider.create(InstanceRequest(f'{s.name_prefix}-{s.run_name}', rung,
                         s.fallback.security_tier, s.image, s.provider_options.get('env', {}),
-                        read_public_key(s.ssh_public_key, required=True), max(1, int(plan.ttl_minutes * 60))))
+                        self.public_key, max(1, int(plan.ttl_minutes * 60))))
                 except (CapacityUnavailable, PriceCeilingExceeded) as error:
                     self.event('PROVISION', skipped=str(error))
                     continue
@@ -227,13 +238,17 @@ class RunController:
                 self.instance = instance
                 self.ledger.created(s.run_name, instance.id, instance.hourly_usd)
                 self.manifest.update(instance=asdict(instance))
-                if instance.hourly_usd is not None and instance.hourly_usd > s.fallback.max_hourly_usd:
+                actual_plan = plan if instance.hourly_usd is None else s.budget.plan(
+                    hourly_usd=instance.hourly_usd, expected_minutes=s.pack.expected_minutes,
+                    wall_time_factor=rung.wall_time_factor, balance_usd=plan.balance_usd,
+                    max_hourly_usd=s.fallback.max_hourly_usd)
+                if actual_plan.refusal:
                     if not self._destroy(instance):
                         return None
                     self.instance = None
                     continue
-                self.ttl_at = self.clock() + plan.ttl_minutes * 60
-                self.stop_at = self.clock() + plan.job_stop_minutes * 60
+                self.ttl_at = self.clock() + min(plan.ttl_minutes, actual_plan.ttl_minutes) * 60
+                self.stop_at = self.clock() + min(plan.job_stop_minutes, actual_plan.job_stop_minutes) * 60
                 return rung
             if s.fallback.on_exhausted != 'retry' or self.clock() >= deadline:
                 raise RuntimeError('resource ladder exhausted')
@@ -247,9 +262,9 @@ class RunController:
             raise RuntimeError(result.stderr)
         pack = json_value(asdict(s.pack))
         for job in pack['jobs']:
-            job['job_dir'] = root if s.layout.flatten_single_job and len(pack['jobs']) == 1 else str(Path(root) / s.layout.jobs_subdir / job['name'])
+            job['job_dir'] = root if s.layout.flatten_single_job and len(pack['jobs']) == 1 else str(PurePosixPath(root) / s.layout.jobs_subdir / job['name'])
         pack.update(run_dir=root, snapshot_path=root + '/snapshot.tar.gz', artifacts=json_value(asdict(s.artifacts)),
-                    deadline_epoch=self.stop_at, poll_interval_seconds=min(1, self.poll_interval))
+                    deadline_epoch=self.stop_at, poll_interval_seconds=min(5, self.poll_interval))
         if rung.max_parallel:
             pack['max_parallel'] = rung.max_parallel
         pack_path = Path(directory) / 'pack.json'
@@ -261,6 +276,7 @@ class RunController:
                 raise RuntimeError(result.stderr)
         self.supervisor = SupervisorClient(t, root + '/supervisor.py', root, security=s.security, redactor=self.redactor)
         self.supervisor.start(root + '/pack.json')
+        self.supervisor.set_deadline(self.ttl_at)
 
     def _execute(self):
         unavailable = None
@@ -293,6 +309,8 @@ class RunController:
                 self.status, self.code = ('succeeded', 0) if all(c == 0 for c in codes) else ('partial' if 0 in codes else 'failed', 1)
                 if status.phase == 'setup_failed':
                     self.status, self.code = 'setup_failed', 3
+                elif status.stop_reason == 'deadline':
+                    self.status, self.code = 'budget_stopped', 1
                 try:
                     self.supervisor.set_deadline(self.clock() + self.spec.budget.sync_reserve_minutes * 60)
                 except Exception as error:
@@ -300,65 +318,83 @@ class RunController:
                 return
             policy = self.spec.artifacts
             if policy.during_run_every_minutes and self.clock() - last_sync >= policy.during_run_every_minutes * 60:
-                self._sync(replace(policy, passes=(SyncPass(policy.during_run_classes, required=False),)))
+                self._sync(replace(policy, passes=(SyncPass(policy.during_run_classes, required=False),)), during_run=True)
                 last_sync = self.clock()
             self.sleep(self.poll_interval)
 
-    def _sync(self, policy=None):
-        s = self.spec
-        policy = policy or s.artifacts
-        self.event('SYNC')
+    def _sync(self, policy=None, *, during_run=False, telemetry_fallback=False):
+        policy = policy or self.spec.artifacts
+        state = 'EXECUTE' if during_run else 'SYNC'
+        previous_result = self.status, self.code
         try:
-            if any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents)) or any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
-                raise ValueError('symlink in local output')
-            inventory = self.supervisor.inventory()
-            plan = plan_sync(inventory, policy, exit_codes={j.name: j.exit_code for j in self.telemetry.jobs} if self.telemetry else {}, security=s.security)
-            for sync_pass, entries in zip(policy.passes, plan.passes):
-                if policy.passes == (SyncPass(('telemetry',), required=False),):
-                    entries = tuple(e for e in entries if e.path not in self.synced)
-                if len(self.signals) > 1:
-                    self.status, self.code = 'interrupted', 130
-                    break
-                if self.signals and not sync_pass.required:
-                    continue
-                try:
-                    if not check_disk_fit(s.local_output_dir, entries, local_min_free_bytes=int(policy.local_min_free_gb * 1e9)):
-                        raise OSError('insufficient local disk')
-                    for attempt in range(2):
-                        try:
-                            self.transport.download(s.layout.run_dir, s.local_output_dir,
-                                files=[e.path for e in entries], compress=sync_pass.compress,
-                                timeout_s=min(30, sync_pass.timeout_seconds) if self.signals else sync_pass.timeout_seconds)
-                            break
-                        except Exception:
-                            if attempt:
-                                raise
-                    if any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
-                        raise ValueError('symlink in downloaded output')
-                    for entry in entries:
-                        target = s.local_output_dir / entry.path
-                        if not target.is_file() or target.stat().st_size != entry.size_bytes:
-                            raise ValueError('download size mismatch')
-                    self.synced.update(e.path for e in entries)
-                    self.event('SYNC', files=[e.path for e in entries])
-                except Exception as error:
-                    self.event('SYNC', error=str(error), required=sync_pass.required)
-                    if sync_pass.required:
-                        raise
+            try:
+                self.event(state, during_run=during_run)
+                self._sync_passes(policy, during_run=during_run, telemetry_fallback=telemetry_fallback)
+            except Exception as error:
+                self.event(state, error=str(error))
+                if during_run:
+                    return
+                self.status, self.code = 'sync_failed', 3
+                if not telemetry_fallback and any(c.name == 'telemetry' for c in policy.classes):
+                    self._sync(replace(policy, passes=(SyncPass(('telemetry',), required=False),),
+                                       on_required_sync_failure='teardown'), telemetry_fallback=True)
+                if policy.on_required_sync_failure == 'hold' and not self.signals:
+                    self.sleep(max(0, min(policy.hold_minutes * 60, self.ttl_at - self.clock())))
         except SyncInterrupted:
             self.status, self.code = 'interrupted', 130
-        except Exception as error:
-            self.status, self.code = 'sync_failed', 3
-            self.event('SYNC', error=str(error))
-            if policy.passes != (SyncPass(('telemetry',), required=False),):
-                self._sync(replace(policy, passes=(SyncPass(('telemetry',), required=False),)))
-            if policy.on_required_sync_failure == 'hold':
-                self.sleep(max(0, min(policy.hold_minutes * 60, self.ttl_at - self.clock())))
+        finally:
+            if during_run:
+                self.state = 'EXECUTE'
+                self.status, self.code = previous_result
+
+    def _sync_passes(self, policy, *, during_run, telemetry_fallback):
+        s = self.spec
+        state = 'EXECUTE' if during_run else 'SYNC'
+        if any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents)) or any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
+            raise ValueError('symlink in local output')
+        inventory = self.supervisor.inventory()
+        plan = plan_sync(inventory, policy, exit_codes={j.name: j.exit_code for j in self.telemetry.jobs} if self.telemetry else {}, security=s.security)
+        for sync_pass, entries in zip(policy.passes, plan.passes):
+            if telemetry_fallback:
+                entries = tuple(e for e in entries if e.path not in self.synced)
+            if len(self.signals) > 1:
+                self.status, self.code = 'interrupted', 130
+                break
+            if self.signals and not sync_pass.required:
+                continue
+            if not entries:
+                continue
+            try:
+                if not check_disk_fit(s.local_output_dir, entries, local_min_free_bytes=int(policy.local_min_free_gb * 1e9)):
+                    raise OSError('insufficient local disk')
+                for attempt in range(2):
+                    try:
+                        self.transport.download(s.layout.run_dir, s.local_output_dir,
+                            files=[e.path for e in entries], compress=sync_pass.compress,
+                            timeout_s=min(30, sync_pass.timeout_seconds) if self.signals else sync_pass.timeout_seconds)
+                        break
+                    except Exception:
+                        if attempt:
+                            raise
+                if any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
+                    raise ValueError('symlink in downloaded output')
+                for entry in entries:
+                    target = s.local_output_dir / entry.path
+                    if not target.is_file() or (target.stat().st_size < entry.size_bytes if during_run else target.stat().st_size != entry.size_bytes):
+                        raise ValueError('download size mismatch')
+                if not during_run:
+                    self.synced.update(e.path for e in entries)
+                self.event(state, files=[e.path for e in entries], during_run=during_run)
+            except Exception as error:
+                self.event(state, error=str(error), required=sync_pass.required)
+                if sync_pass.required:
+                    raise
 
     def run(self):
         s = self.spec
         # Refuse local symlink targets before even creating the private manifest.
-        if any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents)):
+        if (any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents))
+                or (s.local_output_dir / 'remote_runpod_job.json').is_symlink()):
             return RunResult('refused', 2, {'status': 'refused', 'error': 'symlink output directory'})
         self.manifest = JsonManifestStore(s.local_output_dir / 'remote_runpod_job.json', redactor=self.redactor)
         previous = {}
@@ -395,12 +431,16 @@ class RunController:
                         self._execute()
                         if self.status != 'lost':
                             self._sync()
+        except SyncInterrupted:
+            self.status, self.code = 'interrupted', 130
         except RunInterrupted:
             self.status, self.code = 'interrupted', 130
             if self.supervisor is not None:
                 try:
                     self._stop()
                     self._sync()
+                except SyncInterrupted:
+                    self.status, self.code = 'interrupted', 130
                 except Exception as error:
                     self.event(self.state, interrupt_cleanup_error=str(error))
         except Exception as error:
@@ -410,6 +450,14 @@ class RunController:
         finally:
             try:
                 if armed:
+                    if self.instance and s.keep_instance_minutes > 0 and self.code != 4 and not self.signals:
+                        try:
+                            seconds = max(0, min(s.keep_instance_minutes * 60, getattr(self, 'ttl_at', self.clock()) - self.clock()))
+                            self.event('HOLD', hold_seconds=seconds)
+                            if not self.signals:
+                                self.sleep(seconds)
+                        except RunInterrupted:
+                            self.status, self.code = 'interrupted', 130
                     self.event('TEARDOWN')
                     if self.instance is None:
                         try:
@@ -426,10 +474,6 @@ class RunController:
                             self.event('TEARDOWN', reconciliation_error=str(error))
                             self.status, self.code = 'teardown_failed', 4
                     if self.instance:
-                        if s.keep_instance_minutes > 0 and self.code != 4:
-                            seconds = max(0, min(s.keep_instance_minutes * 60, getattr(self, 'ttl_at', self.clock()) - self.clock()))
-                            self.event('TEARDOWN', hold_seconds=seconds)
-                            self.sleep(seconds)
                         self._destroy(self.instance)
                     self.event('AUDIT')
                     try:
@@ -446,7 +490,10 @@ class RunController:
                         self.status, self.code = 'teardown_failed', 4
                     if self.signals and self.code != 4:
                         self.status, self.code = 'interrupted', 130
-                self.manifest.update(status=self.status, exit_code=self.code, signals=self.signals)
+                try:
+                    self.manifest.update(status=self.status, exit_code=self.code, signals=self.signals)
+                except OSError as error:
+                    self.log('Manifest write failed: ' + str(error))
             finally:
                 for number, handler in previous.items():
                     signal.signal(number, handler)

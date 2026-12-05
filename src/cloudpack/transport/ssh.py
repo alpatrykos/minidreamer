@@ -16,9 +16,12 @@ DEFAULT_SSH_PROBE_TIMEOUT_SECONDS = 20.0
 class OpenSshTransport:
     def __init__(self, target, private_key, *, run_dir, host_key_mode='tofu_per_run', runner=subprocess.run):
         from cloudpack.security import require_private_key
+        if host_key_mode not in ('tofu_per_run', 'user_known_hosts'):
+            raise ValueError('invalid host_key_mode')
         self.target = target
         self.private_key = require_private_key(private_key)
         self.runner = runner
+        self._protect_args = None
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         self.options = dict(strict_host_key_checking=host_key_mode == 'user_known_hosts',
                            known_hosts_path=create_known_hosts_file(Path(run_dir)) if host_key_mode == 'tofu_per_run' else None)
@@ -44,14 +47,22 @@ class OpenSshTransport:
         import tempfile
         from .base import TransferResult
         from cloudpack.security import SecurityPolicy
+        files = tuple(files)
+        if not files:
+            return TransferResult((), 0)
         for name in files:
             SecurityPolicy().validate_artifact_relpath(name)
+            # macOS openrsync does not advertise --from0; refuse comment lines.
+            if name.startswith(('#', ';')):
+                raise ValueError('files-from comment prefix forbidden')
+        if self._protect_args is None:
+            self._protect_args = rsync_supports_protect_args(run=self.runner)
         Path(local_root).mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode='w') as listing:
             listing.write('\n'.join(files) + '\n')
             listing.flush()
             command = rsync_download_command(self.target, self.private_key, remote_dir=remote_root,
-                local_dir=local_root, protect_args=rsync_supports_protect_args(run=self.runner), **self.options)
+                local_dir=local_root, protect_args=self._protect_args, **self.options)
             command[1] = '-rz' if compress else '-r'
             command[2:2] = ['--files-from=' + listing.name, '--partial', '--timeout=' + str(max(1, int(timeout_s)))]
             self.runner(command, check=True, capture_output=True, text=True, timeout=timeout_s)
