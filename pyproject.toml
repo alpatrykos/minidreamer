@@ -40,7 +40,7 @@ py-modules = ["train_world_model", "evaluate"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["minidreamer*"]
+include = ["minidreamer*", "cloudpack*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

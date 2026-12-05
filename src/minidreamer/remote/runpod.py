@@ -26,13 +26,77 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Sequence
 
 from minidreamer.config import load_config
-from minidreamer.utils.common import write_json
+from cloudpack.manifest import atomic_write_json
+from cloudpack import snapshot as _snapshot
+from cloudpack.transport import ssh as _ssh
+from cloudpack.security import (
+    SENSITIVE_KEY_MARKERS,
+    BEARER_TOKEN_PATTERN,
+    PRIVATE_KEY_BLOCK_PATTERN,
+    validate_https_url,
+    ALLOWED_PUBLIC_KEY_NAMES,
+    SENSITIVE_KEY_SUBSTRINGS,
+    _BEARER_PATTERN,
+    _PRIVATE_KEY_BLOCK_PATTERN,
+    _RUN_NAME_PATTERN,
+    _POD_ID_PATTERN,
+    _ALLOWED_PUBLIC_KEY_PREFIXES,
+    _ALLOWED_PUBLIC_KEY_EXACT_TYPES,
+    _ECDSA_KEY_TYPE_PATTERN,
+    _HOSTNAME_PATTERN,
+    _SSH_USER_PATTERN,
+    _SAFE_REMOTE_PATH_PATTERN,
+    RESERVED_JOB_NAMES,
+    is_sensitive_manifest_key,
+    scrub_secrets,
+    redact_for_manifest,
+    validate_run_name,
+    validate_pod_id,
+    validate_ssh_host,
+    validate_ssh_port,
+    validate_ssh_user,
+    validate_remote_path,
+    validate_api_base,
+    expand_path,
+    require_mapping,
+    validate_public_key,
+    read_public_key,
+    require_private_key,
+)
+from cloudpack.providers.runpod import (
+    RUNPOD_API_BASE,
+    DEFAULT_DELETE_MAX_ATTEMPTS,
+    DEFAULT_DELETE_BACKOFF_SECONDS,
+    _DEFAULT_URLOPEN,
+    RunPodApiError,
+    _NoRedirectHandler,
+    SshTarget,
+    RunPodClient,
+    delete_pod_with_retries,
+    extract_pod_id,
+    _parse_port_int,
+    parse_ssh_target,
+    wait_for_ssh_target,
+)
+from cloudpack.transport.ssh import (
+    DEFAULT_SSH_PROBE_TIMEOUT_SECONDS,
+    shell_join,
+    create_known_hosts_file,
+    ssh_options,
+    ssh_command,
+    scp_upload_command,
+)
+from cloudpack.snapshot import (
+    DEFAULT_GIT_TIMEOUT_SECONDS,
+    SNAPSHOT_MANIFEST_NAME,
+    should_include_source_path,
+    _normalize_tarinfo,
+)
 
-RUNPOD_API_BASE = "https://api.runpod.io/v2"
+
 DEFAULT_RUNPOD_IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
 DEFAULT_TRAIN_SCRIPT = "src/train_world_model.py"
 ALLOWED_TRAIN_SCRIPTS = frozenset({"src/train_world_model.py", "src/train_dreamer.py"})
-SNAPSHOT_MANIFEST_NAME = ".minidreamer_remote_snapshot.json"
 DEFAULT_BOOTSTRAP_COMMAND = (
     "apt-get update && "
     "DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server rsync && "
@@ -55,143 +119,9 @@ DEFAULT_BOOTSTRAP_COMMAND = (
     "sleep infinity"
 )
 
-ALLOWED_PUBLIC_KEY_NAMES = frozenset({"PUBLIC_KEY", "SSH_PUBLIC_KEY"})
-SENSITIVE_KEY_SUBSTRINGS = (
-    "SECRET",
-    "TOKEN",
-    "PASSWORD",
-    "PASSWD",
-    "PRIVATE_KEY",
-    "API_KEY",
-    "ACCESS_KEY",
-    "AUTH",
-    "CREDENTIAL",
-    "DSN",
-)
-_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[^\s\"',;]+")
-_PRIVATE_KEY_BLOCK_PATTERN = re.compile(
-    r"-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 _-]*PRIVATE KEY-----|$)"
-)
-_RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_POD_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
-_ALLOWED_PUBLIC_KEY_PREFIXES = (
-    "ssh-ed25519 ",
-    "ssh-rsa ",
-    "ecdsa-sha2-nistp",
-    "sk-ssh-ed25519@openssh.com ",
-    "sk-ecdsa-sha2-nistp256@openssh.com ",
-)
-_ALLOWED_PUBLIC_KEY_EXACT_TYPES = frozenset(
-    {
-        "ssh-ed25519",
-        "ssh-rsa",
-        "sk-ssh-ed25519@openssh.com",
-        "sk-ecdsa-sha2-nistp256@openssh.com",
-    }
-)
-_ECDSA_KEY_TYPE_PATTERN = re.compile(r"^ecdsa-sha2-nistp(?:256|384|521)$")
-_HOSTNAME_PATTERN = re.compile(
-    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
-)
-_SSH_USER_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-_SAFE_REMOTE_PATH_PATTERN = re.compile(r"^/[A-Za-z0-9/._-]+$")
 
-DEFAULT_GIT_TIMEOUT_SECONDS = 60.0
 DEFAULT_SCP_TIMEOUT_SECONDS = 300.0
 DEFAULT_RSYNC_TIMEOUT_SECONDS = 600.0
-DEFAULT_SSH_PROBE_TIMEOUT_SECONDS = 20.0
-DEFAULT_DELETE_MAX_ATTEMPTS = 4
-DEFAULT_DELETE_BACKOFF_SECONDS = 1.0
-
-_DEFAULT_URLOPEN = urllib.request.urlopen
-
-
-def is_sensitive_manifest_key(key: str) -> bool:
-    normalized = key.upper()
-    if normalized in ALLOWED_PUBLIC_KEY_NAMES:
-        return False
-    return any(marker in normalized for marker in SENSITIVE_KEY_SUBSTRINGS)
-
-
-def scrub_secrets(text: str, *, secrets: Iterable[str] = ()) -> str:
-    scrubbed = text
-    for secret in secrets:
-        if secret:
-            scrubbed = scrubbed.replace(secret, "<redacted>")
-    scrubbed = _PRIVATE_KEY_BLOCK_PATTERN.sub("<redacted>", scrubbed)
-    scrubbed = _BEARER_PATTERN.sub(r"\1<redacted>", scrubbed)
-    return scrubbed
-
-
-def redact_for_manifest(value: Any, *, secrets: Iterable[str] = ()) -> Any:
-    secret_list = tuple(secret for secret in secrets if secret)
-    if isinstance(value, dict):
-        return {
-            key: "<redacted>"
-            if is_sensitive_manifest_key(str(key))
-            else redact_for_manifest(item, secrets=secret_list)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_for_manifest(item, secrets=secret_list) for item in value]
-    if isinstance(value, tuple):
-        return [redact_for_manifest(item, secrets=secret_list) for item in value]
-    if isinstance(value, str):
-        return scrub_secrets(value, secrets=secret_list)
-    return value
-
-
-def validate_run_name(run_name: str) -> str:
-    if not isinstance(run_name, str) or not _RUN_NAME_PATTERN.fullmatch(run_name):
-        raise ValueError(
-            f"Invalid run_name {run_name!r}; must match {_RUN_NAME_PATTERN.pattern!r}."
-        )
-    return run_name
-
-
-def validate_pod_id(pod_id: str) -> str:
-    if not isinstance(pod_id, str) or not _POD_ID_PATTERN.fullmatch(pod_id):
-        raise ValueError(
-            f"Invalid RunPod pod_id {pod_id!r}; must match {_POD_ID_PATTERN.pattern!r}."
-        )
-    return pod_id
-
-
-def validate_ssh_host(host: str) -> str:
-    if not isinstance(host, str) or not host or host.startswith("-"):
-        raise ValueError(f"Invalid SSH host: {host!r}")
-    try:
-        ipaddress.ip_address(host)
-        return host
-    except ValueError:
-        pass
-    if len(host) <= 253 and _HOSTNAME_PATTERN.fullmatch(host):
-        return host
-    raise ValueError(f"Invalid SSH host: {host!r}")
-
-
-def validate_ssh_port(port: int) -> int:
-    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
-        raise ValueError(f"Invalid SSH port: {port!r}; expected integer in 1..65535.")
-    return port
-
-
-def validate_ssh_user(user: str) -> str:
-    if not isinstance(user, str) or not _SSH_USER_PATTERN.fullmatch(user):
-        raise ValueError(
-            f"Invalid SSH user {user!r}; must match {_SSH_USER_PATTERN.pattern!r}."
-        )
-    return user
-
-
-def validate_remote_path(path: str, *, name: str = "remote path") -> str:
-    if not isinstance(path, str) or not _SAFE_REMOTE_PATH_PATTERN.fullmatch(path):
-        raise ValueError(
-            f"Invalid {name} {path!r}; must be an absolute POSIX path containing only safe characters."
-        )
-    if ".." in PurePosixPath(path).parts:
-        raise ValueError(f"Invalid {name} {path!r}; '..' path traversal is not allowed.")
-    return path
 
 
 def validate_train_script(script: str) -> str:
@@ -209,64 +139,12 @@ def resolve_train_script(remote_config: dict[str, Any], cli_train_script: str | 
     return validate_train_script(script)
 
 
-def validate_api_base(api_base: str) -> str:
-    if not isinstance(api_base, str) or not api_base.strip():
-        raise ValueError("RunPod API base URL must be a non-empty https:// URL.")
-    parsed = urllib.parse.urlparse(api_base)
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
-        raise ValueError(
-            f"RunPod API base URL must use https:// with a valid hostname, got {api_base!r}."
-        )
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("RunPod API base URL must not embed credentials.")
-    return api_base.rstrip("/")
-
-
-class RunPodApiError(RuntimeError):
-    """Raised when RunPod's REST API returns an error response."""
-
-
 class RemoteTerminationRequested(KeyboardInterrupt):
     """Raised when SIGTERM requests a clean shutdown of the remote RunPod job."""
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Reject HTTP redirects so Authorization headers are never forwarded across hosts."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            f"Refusing to follow HTTP redirect ({code}) to {newurl}",
-            headers,
-            fp,
-        )
-
-
-@dataclass(frozen=True)
-class SshTarget:
-    host: str
-    port: int
-    user: str
-
-    def __post_init__(self) -> None:
-        validate_ssh_host(self.host)
-        validate_ssh_port(self.port)
-        validate_ssh_user(self.user)
-
-
 def utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
-def expand_path(path: str | Path) -> Path:
-    return Path(path).expanduser()
-
-
-def require_mapping(value: Any, name: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValueError(f"{name} must be a mapping.")
-    return value
 
 
 def load_runpod_config(path: str | Path) -> dict[str, Any]:
@@ -275,59 +153,6 @@ def load_runpod_config(path: str | Path) -> dict[str, Any]:
     if provider != "runpod":
         raise ValueError(f"Remote config provider must be 'runpod', got {provider!r}.")
     return config
-
-
-def validate_public_key(content: str, *, source: str = "SSH public key") -> str:
-    stripped = content.strip()
-    if not stripped:
-        raise ValueError(f"{source} is empty.")
-    if "\n" in stripped or "\r" in stripped:
-        raise ValueError(f"{source} must be a single-line OpenSSH public key.")
-    if "PRIVATE KEY" in stripped.upper():
-        raise ValueError(f"{source} contains a PRIVATE KEY marker; refusing to use a private key as a public key.")
-    if not stripped.startswith(_ALLOWED_PUBLIC_KEY_PREFIXES):
-        raise ValueError(
-            f"{source} does not start with a recognized OpenSSH public-key prefix."
-        )
-    parts = stripped.split()
-    if len(parts) < 2:
-        raise ValueError(f"{source} is missing its base64 key blob.")
-    key_type, key_blob = parts[0], parts[1]
-    if key_type not in _ALLOWED_PUBLIC_KEY_EXACT_TYPES and not _ECDSA_KEY_TYPE_PATTERN.fullmatch(key_type):
-        raise ValueError(f"{source} has an unsupported OpenSSH public-key type {key_type!r}.")
-    try:
-        decoded = base64.b64decode(key_blob.encode("ascii"), validate=True)
-    except (ValueError, binascii.Error, UnicodeEncodeError) as exc:
-        raise ValueError(f"{source} does not contain a valid base64 key blob.") from exc
-    if not decoded:
-        raise ValueError(f"{source} has an empty key blob.")
-    return stripped
-
-
-def read_public_key(path: str | Path, *, required: bool) -> str:
-    expanded = expand_path(path)
-    if expanded.exists():
-        raw = expanded.read_text(encoding="utf-8")
-        return validate_public_key(raw, source=f"SSH public key '{expanded}'")
-    if required:
-        raise FileNotFoundError(f"SSH public key not found: {expanded}")
-    return f"<contents of {expanded}>"
-
-
-def require_private_key(path: str | Path) -> Path:
-    expanded = expand_path(path)
-    if not expanded.exists():
-        raise FileNotFoundError(f"SSH private key not found: {expanded}")
-    st = expanded.stat()
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"SSH private key must be a regular file: {expanded}")
-    mode = stat.S_IMODE(st.st_mode)
-    if (mode & 0o077) != 0:
-        raise PermissionError(
-            f"SSH private key '{expanded}' has overly permissive mode {oct(mode)}; "
-            "remove group and other permissions (e.g. chmod 600)."
-        )
-    return expanded
 
 
 def build_bootstrap_command(remote_config: dict[str, Any]) -> str:
@@ -395,169 +220,6 @@ def build_pod_payload(remote_config: dict[str, Any], public_key: str, run_name: 
     return payload
 
 
-class RunPodClient:
-    def __init__(self, api_key: str, api_base: str = RUNPOD_API_BASE, timeout_seconds: int = 60) -> None:
-        if not api_key:
-            raise ValueError("RUNPOD_API_KEY is required.")
-        self.api_key = api_key
-        self.api_base = validate_api_base(api_base)
-        self.timeout_seconds = timeout_seconds
-        self._opener = urllib.request.build_opener(_NoRedirectHandler())
-
-    def request(
-        self,
-        method: str,
-        path: str,
-        payload: dict[str, Any] | None = None,
-        expected_statuses: Iterable[int] = (200,),
-    ) -> dict[str, Any]:
-        data = None
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "User-Agent": "minidreamer-runpod/0.1",
-        }
-        if payload is not None:
-            data = json.dumps(payload).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(
-            f"{self.api_base}{path}",
-            data=data,
-            headers=headers,
-            method=method,
-        )
-        open_fn = self._opener.open if urllib.request.urlopen is _DEFAULT_URLOPEN else urllib.request.urlopen
-        try:
-            with open_fn(request, timeout=self.timeout_seconds) as response:
-                status = int(response.status)
-                body = response.read()
-        except urllib.error.HTTPError as exc:
-            body_text = exc.read().decode("utf-8", errors="replace") if exc.fp is not None else ""
-            safe_body = scrub_secrets(body_text or str(exc.reason), secrets=(self.api_key,))
-            raise RunPodApiError(f"RunPod API {method} {path} failed with {exc.code}: {safe_body}") from exc
-
-        if status not in set(expected_statuses):
-            decoded = scrub_secrets(body.decode("utf-8", errors="replace"), secrets=(self.api_key,))
-            raise RunPodApiError(f"RunPod API {method} {path} returned {status}: {decoded}")
-        if not body:
-            return {}
-        return json.loads(body.decode("utf-8"))
-
-    def create_pod(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self.request("POST", "/pods", payload, expected_statuses=(200, 201))
-
-    def list_pods(self) -> dict[str, Any]:
-        return self.request("GET", "/pods", expected_statuses=(200,))
-
-    def get_pod(self, pod_id: str) -> dict[str, Any]:
-        validated_id = validate_pod_id(pod_id)
-        encoded_id = urllib.parse.quote(validated_id, safe="")
-        return self.request("GET", f"/pods/{encoded_id}", expected_statuses=(200,))
-
-    def delete_pod(self, pod_id: str) -> dict[str, Any]:
-        validated_id = validate_pod_id(pod_id)
-        encoded_id = urllib.parse.quote(validated_id, safe="")
-        return self.request("DELETE", f"/pods/{encoded_id}", expected_statuses=(200, 202, 204))
-
-
-def delete_pod_with_retries(
-    client: RunPodClient,
-    pod_id: str,
-    *,
-    max_attempts: int = DEFAULT_DELETE_MAX_ATTEMPTS,
-    base_backoff_seconds: float = DEFAULT_DELETE_BACKOFF_SECONDS,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> dict[str, Any]:
-    attempts = max(1, int(max_attempts))
-    last_exc: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            return client.delete_pod(pod_id)
-        except Exception as exc:
-            last_exc = exc
-            if attempt == attempts:
-                raise
-            sleep_fn(base_backoff_seconds * (2 ** (attempt - 1)))
-    assert last_exc is not None
-    raise last_exc
-
-
-def extract_pod_id(response: dict[str, Any]) -> str:
-    pod_id = response.get("id") or response.get("podId")
-    if not pod_id or not isinstance(pod_id, str):
-        raise RunPodApiError(f"RunPod create response did not include a pod id: {redact_for_manifest(response)}")
-    return validate_pod_id(pod_id)
-
-
-def _parse_port_int(port: Any) -> int:
-    if isinstance(port, bool):
-        raise ValueError(f"Invalid SSH port: {port!r}")
-    if isinstance(port, str):
-        if not port.isdigit():
-            raise ValueError(f"Invalid SSH port: {port!r}")
-        return int(port)
-    if isinstance(port, int):
-        return port
-    raise ValueError(f"Invalid SSH port: {port!r}")
-
-
-def parse_ssh_target(pod: dict[str, Any], user: str) -> SshTarget | None:
-    status = pod.get("status")
-    if isinstance(status, str) and status.upper() != "RUNNING":
-        return None
-
-    ssh_block = pod.get("ssh")
-    if isinstance(ssh_block, dict):
-        direct = ssh_block.get("direct")
-        if isinstance(direct, dict):
-            host = direct.get("host")
-            port = direct.get("port")
-            if host is not None and port is not None:
-                return SshTarget(host=str(host), port=_parse_port_int(port), user=user)
-
-    runtime_block = pod.get("runtime")
-    if isinstance(runtime_block, dict):
-        runtime_ports = runtime_block.get("ports")
-        if isinstance(runtime_ports, list):
-            for entry in runtime_ports:
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("private") == 22 and entry.get("ip") is not None and entry.get("public") is not None:
-                    return SshTarget(host=str(entry["ip"]), port=_parse_port_int(entry["public"]), user=user)
-
-    host = pod.get("publicIp")
-    port_mappings = pod.get("portMappings") or {}
-    port = port_mappings.get("22") or port_mappings.get(22)
-    if host is not None and port is not None:
-        return SshTarget(host=str(host), port=_parse_port_int(port), user=user)
-    return None
-
-
-def wait_for_ssh_target(
-    client: RunPodClient,
-    pod_id: str,
-    user: str,
-    *,
-    timeout_seconds: int,
-    poll_interval_seconds: int,
-) -> tuple[dict[str, Any], SshTarget]:
-    deadline = time.monotonic() + timeout_seconds
-    latest_pod: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        latest_pod = client.get_pod(pod_id)
-        status = latest_pod.get("status")
-        if isinstance(status, str) and status.upper() in {"ERROR", "TERMINATED", "EXITED"}:
-            raise RunPodApiError(
-                f"RunPod pod {pod_id} entered terminal status {status!r}: {redact_for_manifest(latest_pod)}"
-            )
-        target = parse_ssh_target(latest_pod, user)
-        if target is not None:
-            return latest_pod, target
-        time.sleep(poll_interval_seconds)
-    raise TimeoutError(
-        f"Timed out waiting for public SSH mapping on RunPod pod {pod_id}: {redact_for_manifest(latest_pod)}"
-    )
-
-
 def run_command(
     command: Sequence[str],
     *,
@@ -565,6 +227,70 @@ def run_command(
     timeout: float | None = DEFAULT_SCP_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, check=check, text=True, capture_output=True, timeout=timeout)
+
+
+# Probes historically call subprocess.run without check; retain that call shape
+# while allowing callers of the facade to replace its command runner.
+_DEFAULT_RUN_COMMAND = run_command
+
+def _run_probe(command, *, text=True, capture_output=True, timeout=None):
+    if run_command is _DEFAULT_RUN_COMMAND:
+        return subprocess.run(command, text=text, capture_output=capture_output, timeout=timeout)
+    return run_command(command, check=False, timeout=timeout)
+
+
+def git_snapshot_metadata(repo_root: Path) -> dict[str, Any]:
+    return _snapshot.git_snapshot_metadata(repo_root, run=run_command)
+
+
+def rsync_download_command(
+    target: SshTarget,
+    private_key: Path,
+    *,
+    strict_host_key_checking: bool,
+    remote_dir: str,
+    local_dir: Path,
+    known_hosts_path: Path | None = None,
+    protect_args: bool | None = None,
+) -> list[str]:
+    if protect_args is None:
+        protect_args = rsync_supports_protect_args()
+    return _ssh.rsync_download_command(target, private_key, strict_host_key_checking=strict_host_key_checking, remote_dir=remote_dir, local_dir=local_dir, known_hosts_path=known_hosts_path, protect_args=protect_args)
+
+
+def git_output(repo_root: Path, args: Sequence[str], *, check: bool = True) -> str:
+    return _snapshot.git_output(repo_root, args, check=check, run=run_command)
+
+
+def list_snapshot_files(repo_root: Path) -> list[str]:
+    return _snapshot.list_snapshot_files(repo_root, run=run_command)
+
+
+def create_source_archive(
+    repo_root: str | Path,
+    archive_path: str | Path,
+    *,
+    file_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    return _snapshot.create_source_archive(repo_root, archive_path, file_paths=file_paths, run=run_command)
+
+
+@functools.lru_cache(maxsize=1)
+def rsync_supports_protect_args() -> bool:
+    return _ssh.rsync_supports_protect_args(run=_run_probe)
+
+
+def wait_for_ssh_ready(
+    target: SshTarget,
+    private_key: Path,
+    *,
+    strict_host_key_checking: bool,
+    timeout_seconds: int,
+    poll_interval_seconds: int,
+    known_hosts_path: Path | None = None,
+    probe_timeout_seconds: float = DEFAULT_SSH_PROBE_TIMEOUT_SECONDS,
+) -> None:
+    return _ssh.wait_for_ssh_ready(target, private_key, strict_host_key_checking=strict_host_key_checking, timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds, known_hosts_path=known_hosts_path, probe_timeout_seconds=probe_timeout_seconds, run=_run_probe)
 
 
 def stream_command(command: Sequence[str], local_log_path: Path | None = None) -> None:
@@ -597,144 +323,6 @@ def stream_command(command: Sequence[str], local_log_path: Path | None = None) -
                 process.stdout.close()
         if local_log_path_handle is not None:
             local_log_path_handle.close()
-
-
-def git_output(repo_root: Path, args: Sequence[str], *, check: bool = True) -> str:
-    result = run_command(
-        ["git", "-C", str(repo_root), *args],
-        check=check,
-        timeout=DEFAULT_GIT_TIMEOUT_SECONDS,
-    )
-    return result.stdout.strip()
-
-
-def list_snapshot_files(repo_root: Path) -> list[str]:
-    result = run_command(
-        ["git", "-C", str(repo_root), "ls-files", "--cached", "-z"],
-        check=True,
-        timeout=DEFAULT_GIT_TIMEOUT_SECONDS,
-    )
-    return [entry for entry in result.stdout.split("\x00") if entry and should_include_source_path(entry)]
-
-
-def should_include_source_path(path: str) -> bool:
-    if not path or "\x00" in path:
-        return False
-    path_obj = Path(path)
-    if path_obj.is_absolute():
-        return False
-    parts = path_obj.parts
-    if ".." in parts:
-        return False
-    excluded_dirs = {
-        ".git",
-        ".ssh",
-        ".venv",
-        ".pytest_cache",
-        ".ruff_cache",
-        "__pycache__",
-        "artifacts",
-        "checkpoints",
-        "metrics",
-        "logs",
-    }
-    lower_parts = tuple(part.lower() for part in parts)
-    if any(part in excluded_dirs for part in lower_parts):
-        return False
-    lower_name = path_obj.name.lower()
-    if lower_name == ".ds_store" or lower_name.endswith((".pyc", ".pyo")):
-        return False
-    if lower_name == ".env" or lower_name.startswith(".env."):
-        return False
-    if lower_name.endswith((".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx")):
-        return False
-    if lower_name.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")):
-        return False
-    if "credentials" in lower_name and lower_name.endswith(".json"):
-        return False
-    if lower_name in {"remote_runpod_job.json", ".netrc", ".pypirc", ".npmrc", "authorized_keys", "known_hosts"}:
-        return False
-    return True
-
-
-def git_snapshot_metadata(repo_root: Path) -> dict[str, Any]:
-    try:
-        commit = git_output(repo_root, ["rev-parse", "HEAD"])
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        commit = None
-    try:
-        status = git_output(repo_root, ["status", "--short", "--untracked-files=no"])
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        status = ""
-    return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "git_commit": commit,
-        "git_status_short": status.splitlines() if status else [],
-    }
-
-
-def _normalize_tarinfo(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo:
-    tarinfo.uid = 0
-    tarinfo.gid = 0
-    tarinfo.uname = ""
-    tarinfo.gname = ""
-    return tarinfo
-
-
-def create_source_archive(
-    repo_root: str | Path,
-    archive_path: str | Path,
-    *,
-    file_paths: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    repo_root = Path(repo_root)
-    resolved_root = repo_root.resolve()
-    archive_path = Path(archive_path)
-    raw_files = list(file_paths) if file_paths is not None else list_snapshot_files(repo_root)
-
-    for raw_path in raw_files:
-        raw_obj = Path(raw_path)
-        if raw_obj.is_absolute() or ".." in raw_obj.parts:
-            raise ValueError(f"Refusing to archive unsafe source path outside repo root: {raw_path!r}")
-
-    selected_files = [path for path in raw_files if should_include_source_path(path)]
-
-    resolved_sources: list[tuple[str, Path]] = []
-    for relative_path in selected_files:
-        current = repo_root
-        for part in Path(relative_path).parts:
-            current = current / part
-            if current.is_symlink():
-                raise ValueError(
-                    f"Refusing to archive symlink or symlink ancestor in source snapshot: {relative_path!r}"
-                )
-        source_path = repo_root / relative_path
-        if source_path.exists():
-            resolved_source = source_path.resolve()
-            if not resolved_source.is_relative_to(resolved_root):
-                raise ValueError(
-                    f"Refusing to archive source path resolving outside repo root: {relative_path!r}"
-                )
-            resolved_relative = resolved_source.relative_to(resolved_root).as_posix()
-            if not should_include_source_path(resolved_relative):
-                continue
-            if resolved_source.is_file():
-                resolved_sources.append((relative_path, resolved_source))
-
-    metadata = git_snapshot_metadata(repo_root)
-    metadata["file_count"] = len(resolved_sources)
-    metadata["snapshot_manifest"] = SNAPSHOT_MANIFEST_NAME
-
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive_path, "w:gz") as tar:
-        for relative_path, resolved_source in resolved_sources:
-            tar.add(resolved_source, arcname=relative_path, recursive=False, filter=_normalize_tarinfo)
-        manifest_bytes = json.dumps(metadata, indent=2, sort_keys=True).encode("utf-8")
-        manifest_info = _normalize_tarinfo(tarfile.TarInfo(SNAPSHOT_MANIFEST_NAME))
-        manifest_info.size = len(manifest_bytes)
-        manifest_info.mtime = int(time.time())
-        tar.addfile(manifest_info, io.BytesIO(manifest_bytes))
-    return metadata
 
 
 def repo_relative_path(path: str | Path, repo_root: str | Path) -> str:
@@ -781,14 +369,7 @@ def remote_paths(remote_config: dict[str, Any], run_name: str) -> dict[str, str]
     }
 
 
-def shell_join(command: Sequence[str]) -> str:
-    return " ".join(shlex.quote(part) for part in command)
-
-
 MAX_SEED = 2**32 - 1
-RESERVED_JOB_NAMES = frozenset({
-    "logs", "multi_job_status.json", "remote_runpod_job.json", "pack_status.json", ".cloudpack",
-})
 
 
 def validate_jobs(jobs: list[dict[str, Any]], repo_root: Path) -> list[dict[str, Any]]:
@@ -1011,212 +592,8 @@ def build_remote_training_script(
     )
 
 
-def create_known_hosts_file(directory: Path) -> Path:
-    known_hosts = directory / "known_hosts"
-    fd = os.open(known_hosts, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(fd)
-    return known_hosts
-
-
-def ssh_options(
-    private_key: Path,
-    *,
-    strict_host_key_checking: bool,
-    known_hosts_path: Path | None = None,
-) -> list[str]:
-    options = [
-        "-i",
-        str(private_key),
-        "-o",
-        "IdentitiesOnly=yes",
-        "-o",
-        "ForwardAgent=no",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=30",
-    ]
-    if strict_host_key_checking:
-        options.extend(["-o", "StrictHostKeyChecking=yes"])
-    else:
-        options.extend(["-o", "StrictHostKeyChecking=accept-new"])
-    if known_hosts_path is not None:
-        options.extend(["-o", f"UserKnownHostsFile={known_hosts_path}"])
-    return options
-
-
-def ssh_command(
-    target: SshTarget,
-    private_key: Path,
-    *,
-    strict_host_key_checking: bool,
-    remote_command: str,
-    known_hosts_path: Path | None = None,
-) -> list[str]:
-    return [
-        "ssh",
-        "-p",
-        str(target.port),
-        *ssh_options(
-            private_key,
-            strict_host_key_checking=strict_host_key_checking,
-            known_hosts_path=known_hosts_path,
-        ),
-        "--",
-        f"{target.user}@{target.host}",
-        remote_command,
-    ]
-
-
-def scp_upload_command(
-    source_path: Path,
-    target: SshTarget,
-    private_key: Path,
-    *,
-    strict_host_key_checking: bool,
-    remote_path: str,
-    known_hosts_path: Path | None = None,
-) -> list[str]:
-    validated_remote = validate_remote_path(remote_path, name="remote_path")
-    return [
-        "scp",
-        "-P",
-        str(target.port),
-        *ssh_options(
-            private_key,
-            strict_host_key_checking=strict_host_key_checking,
-            known_hosts_path=known_hosts_path,
-        ),
-        "--",
-        str(source_path),
-        f"{target.user}@{target.host}:{validated_remote}",
-    ]
-
-
-@functools.lru_cache(maxsize=1)
-def rsync_supports_protect_args() -> bool:
-    try:
-        help_result = subprocess.run(
-            ["rsync", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-        help_text = f"{help_result.stdout or ''}\n{help_result.stderr or ''}"
-        if "--protect-args" in help_text:
-            return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-    try:
-        version_result = subprocess.run(
-            ["rsync", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-        version_text = f"{version_result.stdout or ''}\n{version_result.stderr or ''}"
-        lower_version = version_text.lower()
-        if "openrsync" in lower_version or "compatible" in lower_version:
-            return False
-        match = re.search(r"rsync\s+version\s+(\d+)\.(\d+)", lower_version)
-        if match is not None and int(match.group(1)) >= 3:
-            return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-    return False
-
-
-def rsync_download_command(
-    target: SshTarget,
-    private_key: Path,
-    *,
-    strict_host_key_checking: bool,
-    remote_dir: str,
-    local_dir: Path,
-    known_hosts_path: Path | None = None,
-    protect_args: bool | None = None,
-) -> list[str]:
-    validated_remote = validate_remote_path(remote_dir, name="remote_dir")
-    ssh_parts = [
-        "ssh",
-        "-p",
-        str(target.port),
-        *ssh_options(
-            private_key,
-            strict_host_key_checking=strict_host_key_checking,
-            known_hosts_path=known_hosts_path,
-        ),
-    ]
-    use_protect_args = rsync_supports_protect_args() if protect_args is None else protect_args
-    command = [
-        "rsync",
-        "-rz",
-    ]
-    if use_protect_args:
-        command.append("--protect-args")
-    command.extend(
-        [
-            "--no-links",
-            "--no-perms",
-            "--no-owner",
-            "--no-group",
-            "--no-devices",
-            "--no-specials",
-            "-e",
-            shell_join(ssh_parts),
-            "--",
-            f"{target.user}@{target.host}:{validated_remote.rstrip('/')}/",
-            f"{local_dir}/",
-        ]
-    )
-    return command
-
-
-def wait_for_ssh_ready(
-    target: SshTarget,
-    private_key: Path,
-    *,
-    strict_host_key_checking: bool,
-    timeout_seconds: int,
-    poll_interval_seconds: int,
-    known_hosts_path: Path | None = None,
-    probe_timeout_seconds: float = DEFAULT_SSH_PROBE_TIMEOUT_SECONDS,
-) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    command = ssh_command(
-        target,
-        private_key,
-        strict_host_key_checking=strict_host_key_checking,
-        remote_command="true",
-        known_hosts_path=known_hosts_path,
-    )
-    while time.monotonic() < deadline:
-        remaining = max(1.0, deadline - time.monotonic())
-        try:
-            result = subprocess.run(
-                command,
-                text=True,
-                capture_output=True,
-                timeout=min(probe_timeout_seconds, remaining),
-            )
-            if result.returncode == 0:
-                return
-        except subprocess.TimeoutExpired:
-            pass
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(min(poll_interval_seconds, max(0.0, deadline - time.monotonic())))
-    raise TimeoutError(f"Timed out waiting for SSH readiness at {target.user}@{target.host}:{target.port}")
-
-
 def write_job_manifest(local_output_dir: Path, manifest: dict[str, Any]) -> None:
-    write_json(local_output_dir / "remote_runpod_job.json", manifest, mode=0o600)
+    atomic_write_json(local_output_dir / "remote_runpod_job.json", manifest, mode=0o600)
 
 
 def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
