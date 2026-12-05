@@ -304,7 +304,7 @@ def run_training(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train the MiniDreamer world model.")
+    parser = argparse.ArgumentParser(description="Train the MiniDreamer world model.", allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional existing replay directory.")

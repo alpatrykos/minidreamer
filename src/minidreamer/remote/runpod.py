@@ -785,6 +785,12 @@ def shell_join(command: Sequence[str]) -> str:
     return " ".join(shlex.quote(part) for part in command)
 
 
+MAX_SEED = 2**32 - 1
+RESERVED_JOB_NAMES = frozenset({
+    "logs", "multi_job_status.json", "remote_runpod_job.json", "pack_status.json", ".cloudpack",
+})
+
+
 def validate_jobs(jobs: list[dict[str, Any]], repo_root: Path) -> list[dict[str, Any]]:
     if not 1 <= len(jobs) <= 8:
         raise ValueError("Multi-job execution requires 1 to 8 jobs.")
@@ -794,12 +800,14 @@ def validate_jobs(jobs: list[dict[str, Any]], repo_root: Path) -> list[dict[str,
         name = job["job_name"]
         if not isinstance(name, str) or not _RUN_NAME_PATTERN.fullmatch(name) or ".." in name:
             raise ValueError("Invalid job name.")
-        if name in names:
+        if name.casefold() in RESERVED_JOB_NAMES:
+            raise ValueError("Reserved job name.")
+        if name.casefold() in names:
             raise ValueError("Duplicate job name.")
-        names.add(name)
+        names.add(name.casefold())
         seed = job["seed"]
-        if type(seed) is not int or seed < 0:
-            raise ValueError("Job seed must be a non-negative integer.")
+        if type(seed) is not int or not 0 <= seed <= MAX_SEED:
+            raise ValueError(f"Job seed must be a non-negative integer <= {MAX_SEED}.")
         path = Path(job["config"])
         if ".." in path.parts:
             raise ValueError("Job config must not contain path traversal.")
@@ -840,9 +848,12 @@ def parse_jobs(args: argparse.Namespace, repo_root: Path) -> list[dict[str, Any]
 
 
 def parse_job_seed(value: str) -> int:
-    if not value.isascii() or not value.isdecimal():
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
         raise ValueError("Job seed must be a non-negative integer.")
-    return int(value)
+    seed = int(value)
+    if seed > MAX_SEED:
+        raise ValueError(f"Job seed must be <= {MAX_SEED}.")
+    return seed
 
 
 def validate_threads_per_job(value: int | None) -> None:
@@ -876,10 +887,25 @@ def build_multi_job_launcher(
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                      "NUMEXPR_NUM_THREADS", "MINIDREAMER_TORCH_NUM_THREADS"):
         lines.append(f'export {variable}="$threads"')
-    lines += ["pids=()", "heartbeat_pid=", "cleanup() {",
+    lines += ["pids=()", "heartbeat_pid=", "jobs_finished=0", "cleanup() {",
+              "  trap '' INT TERM",
               '  if [ -n "$heartbeat_pid" ]; then',
               '    kill "$heartbeat_pid" 2>/dev/null || true',
-              '    wait "$heartbeat_pid" 2>/dev/null || true', "  fi", "}",
+              '    wait "$heartbeat_pid" 2>/dev/null || true', "  fi",
+              '  if [ "$jobs_finished" -eq 0 ] && [ "${#pids[@]}" -gt 0 ]; then',
+              '    kill -TERM "${pids[@]}" 2>/dev/null || true',
+              '    for ((attempt=0; attempt<20; attempt++)); do',
+              '      alive=0',
+              '      for pid in "${pids[@]}"; do',
+              '        if kill -0 "$pid" 2>/dev/null; then alive=1; fi',
+              '      done',
+              '      [ "$alive" -ne 0 ] || break',
+              '      sleep 0.1',
+              '    done',
+              '    for pid in "${pids[@]}"; do',
+              '      if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
+              '      wait "$pid" 2>/dev/null || true',
+              '    done', "  fi", "}",
               "trap cleanup EXIT", "trap 'exit 130' INT", "trap 'exit 143' TERM"]
     for job in records:
         directory = job["output_dir"]
@@ -889,7 +915,6 @@ def build_multi_job_launcher(
                   f"{command} > {shlex.quote(directory + '/train.log')} 2>&1 &", 'pids+=("$!")']
     # A single Python heartbeat process avoids orphaned sleep children holding SSH stdout open.
     heartbeat = '''import json, os, sys, time
-from collections import deque
 jobs = json.loads(sys.argv[1])
 pids = [int(p) for p in sys.argv[2:]]
 while True:
@@ -898,14 +923,18 @@ while True:
         try:
             os.kill(pid, 0)
             active += 1
-        except ProcessLookupError:
+        except OSError:
             pass
     print(f"Active jobs: {active}/{len(jobs)}", flush=True)
     for job in jobs:
         try:
-            with open(job['output_dir'] + '/train.log') as log:
-                last = deque((line.strip() for line in log if line.strip()), maxlen=1)
-            print(job['job_name'] + ': ' + (last[0] if last else '(waiting)'), flush=True)
+            with open(job['output_dir'] + '/train.log', 'rb') as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - 4096))
+                tail = log.read(4096).decode(encoding='utf-8', errors='replace')
+            last = next((line.strip() for line in reversed(tail.splitlines()) if line.strip()), '(waiting)')
+            last = ''.join(char if char.isprintable() else ' ' for char in last)
+            print(job['job_name'] + ': ' + last, flush=True)
         except OSError:
             pass
     time.sleep(60)
@@ -914,7 +943,7 @@ while True:
               "heartbeat_pid=$!", "codes=()", "failed=0", 'for pid in "${pids[@]}"; do',
               '  if wait "$pid"; then code=0; else code=$?; fi',
               '  codes+=("$code")', '  if [ "$code" -ne 0 ]; then failed=1; fi', "done",
-              "cleanup", "heartbeat_pid="]
+              "jobs_finished=1", "cleanup", "heartbeat_pid="]
     status_writer = '''import json, sys
 jobs = json.loads(sys.argv[1])
 for job, code in zip(jobs, sys.argv[3:], strict=True):
@@ -1409,6 +1438,8 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
                                 str(download_exc),
                                 secrets=(api_key,),
                             )
+                if manifest["status"] == "training_completed" and "artifact_download_error" in manifest:
+                    manifest["status"] = "artifacts_incomplete"
                 if install_sigterm:
                     signal.signal(signal.SIGTERM, _defer_sigterm)
                 if pod_id is not None and terminate_pod:
@@ -1443,7 +1474,7 @@ def run_remote_training(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train MiniDreamer on a RunPod GPU Pod.")
+    parser = argparse.ArgumentParser(description="Train MiniDreamer on a RunPod GPU Pod.", allow_abbrev=False)
     parser.add_argument("--remote-config", type=Path, required=True, help="RunPod remote training config.")
     parser.add_argument("--config", type=Path, default=None, help="Training config from this repository.")
     modes = parser.add_mutually_exclusive_group()
@@ -1475,6 +1506,8 @@ def main() -> None:
     manifest = run_remote_training(args)
     if not args.dry_run:
         print(json.dumps({"status": manifest["status"], "output_dir": str(args.output_dir)}, sort_keys=True))
+        if manifest["status"] == "artifacts_incomplete":
+            raise SystemExit(3)
 
 
 if __name__ == "__main__":

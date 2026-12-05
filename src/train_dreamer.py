@@ -783,7 +783,7 @@ def run_offline_actor_critic_training(
     allow_overwrite_existing_output: bool = False,
 ) -> dict[str, Any]:
     """Train and evaluate DreamerActorCritic purely in imagination on a frozen world model."""
-    seed = int(config.get("project", {}).get("seed", 0))
+    seed = validate_seed(config.get("project", {}).get("seed", 0))
     seed_everything(seed)
     existing_artifacts = find_existing_dreamer_artifacts(output_dir)
     if existing_artifacts and not allow_overwrite_existing_output:
@@ -941,7 +941,7 @@ def run_online_dreamer_training(
 ) -> dict[str, Any]:
     """Run online MiniDreamer training (World Model + Latent Actor-Critic + Policy Collection)."""
     exploration_cfg = parse_exploration_config(config)
-    seed = int(config.get("project", {}).get("seed", 0))
+    seed = validate_seed(config.get("project", {}).get("seed", 0))
     seed_everything(seed)
     existing_artifacts = find_existing_dreamer_artifacts(output_dir)
     if existing_artifacts and resume_checkpoint is None and not allow_overwrite_existing_output:
@@ -1391,8 +1391,17 @@ def run_online_dreamer_training(
     return summary
 
 
+MAX_SEED = 2**32 - 1
+
+
+def validate_seed(seed: int) -> int:
+    if type(seed) is not int or not 0 <= seed <= MAX_SEED:
+        raise ValueError(f"Seed must be a non-negative integer <= {MAX_SEED}.")
+    return seed
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train MiniDreamer (World Model + Latent Actor-Critic).")
+    parser = argparse.ArgumentParser(description="Train MiniDreamer (World Model + Latent Actor-Critic).", allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True, help="Path to YAML config.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Directory for checkpoints and metrics.")
     parser.add_argument("--device", type=str, default=None, help="Override device (cuda, mps, cpu).")
@@ -1444,11 +1453,12 @@ def main() -> None:
         if not threads.isascii() or not threads.isdecimal() or int(threads) < 1:
             raise ValueError("MINIDREAMER_TORCH_NUM_THREADS must be a positive integer.")
         torch.set_num_threads(int(threads))
-    if args.seed is not None and args.seed < 0:
-        raise ValueError("--seed must be non-negative.")
+    if args.seed is not None:
+        validate_seed(args.seed)
     config = load_config(args.config)
     if args.seed is not None:
         config = merge_dicts(config, {"seed": int(args.seed), "project": {"seed": int(args.seed)}})
+    validate_seed(config.get("project", {}).get("seed", 0))
     if args.device is not None:
         config = merge_dicts(config, {"training": {"device": args.device}})
 
