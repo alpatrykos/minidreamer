@@ -39,25 +39,25 @@ HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = {
         "baseline": [29.0, 42.5],        # seeds 0, 1 (seed 2 pending)
         "exp4b": [41.0, 57.5, 43.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 51.5, 59.5],    # seeds 0, 1, 2
-        "exp5b2": [69, 71.5, 69.5],
+        "exp5b2": [69.0, 71.5, 69.5],
     },
     "latest_stoch": {
         "baseline": [30.5, 43.5],        # seeds 0, 1
         "exp4b": [40.0, 61.5, 44.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 55.0, 64.5],    # seeds 0, 1, 2
-        "exp5b2": [74.5, 76, 71.5],
+        "exp5b2": [74.5, 76.0, 71.5],
     },
     "best_greedy": {
         "baseline": [36.5, 57.5],        # seeds 0, 1
         "exp4b": [45.0, 64.0, 45.5],     # seeds 0, 1, 2
         "exp5b1": [79.0, 59.0, 59.5],    # seeds 0, 1, 2
-        "exp5b2": [69, 71.5, 69.5],
+        "exp5b2": [69.0, 71.5, 69.5],
     },
     "best_stoch": {
         "baseline": [37.0, 48.0],        # seeds 0, 1
         "exp4b": [43.0, 56.5, 41.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 56.5, 64.5],    # seeds 0, 1, 2
-        "exp5b2": [74.5, 76, 71.5],
+        "exp5b2": [74.5, 76.0, 71.5],
     },
 }
 
@@ -66,11 +66,19 @@ HELDOUT_N200_MEAN_RETURNS: dict[str, dict[str, list[float]]] = {
         "baseline": [0.2218, 0.3205],
         "exp4b": [0.3154, 0.4207, 0.3161],
         "exp5b1": [0.5435, 0.4110, 0.4652],
+        "exp5b2": [0.4848, 0.5099, 0.4885],
     },
     "best_greedy": {
         "baseline": [0.2634, 0.3864],
         "exp4b": [0.3338, 0.4433, 0.3415],
         "exp5b1": [0.5435, 0.4280, 0.4652],
+        "exp5b2": [0.4848, 0.5099, 0.4885],
+    },
+    "latest_stoch": {
+        "exp5b2": [0.4991, 0.5185, 0.4893],
+    },
+    "best_stoch": {
+        "exp5b2": [0.4991, 0.5185, 0.4893],
     },
 }
 
@@ -379,11 +387,12 @@ def generate_method_comparison() -> Path:
         9: list(enumerate(exp5b1_best_ho_rets)),
     }
     # Exp 5B-2 final checkpoints are also the selected best in all three seeds.
-    for mode, rets, label, color in [
-        ("latest_greedy", [0.4848, 0.5099, 0.4885], "Greedy", "#0891b2"),
-        ("latest_stoch", [0.4991, 0.5185, 0.4893], "Stoch", "#0e7490"),
+    for mode, label, color in [
+        ("latest_greedy", "Greedy", "#0891b2"),
+        ("latest_stoch", "Stoch", "#0e7490"),
     ]:
         wins = HELDOUT_N200_WIN_RATES[mode]["exp5b2"]
+        rets = HELDOUT_N200_MEAN_RETURNS[mode]["exp5b2"]
         idx = len(methods)
         methods.append(f"Exp 5B-2\n{label} Latest\n(3s, HO 200)")
         win_rates.append(float(np.mean(wins)))
@@ -533,12 +542,12 @@ def generate_method_comparison() -> Path:
                     color="#0f172a",
                 )
 
-        # Highlight Exp 5B-1 breakthrough delta above Latest (idx 8)
+        # Highlight Exp 5B-2 stability above the latest-policy bars.
         if is_win_panel:
             ax.annotate(
-                "Exp 5B-1: +16.2 pp vs 4b\n(seed 0 peak: 79.0%)",
-                xy=(8 - 0.19, 79.0),
-                xytext=(5.75, 81.8),
+                "Exp 5B-2: 70.0% gr / 74.0% st\n10.7× tighter SD; 3/3 peak @100k",
+                xy=(11, 77.0),
+                xytext=(7.1, 82.0),
                 fontsize=7.9,
                 fontweight="bold",
                 color="#065f46",
@@ -1458,7 +1467,8 @@ def generate_exp5b2_dreamerv3() -> Path:
                 left.scatter(i + offset + (seed - 1) * 0.085, value,
                              marker=marker, color=color, edgecolor="#0f172a", s=42, zorder=4)
             left.text(i + offset, 19, f"{mean:.1f}%\n± {sd:.1f}%", ha="center",
-                      color="white", fontsize=10, weight="bold")
+                      color="white", fontsize=10, weight="bold",
+                      bbox=dict(boxstyle="round,pad=0.25", fc="#0f172a", ec="none", alpha=0.65))
     left.set(xticks=range(3), xticklabels=names, ylim=(0, 103),
              ylabel="Held-out success (%)", title="A. Latest policy: mean ± sample SD across 3 seeds")
     left.text(1, 88, "Greedy SD: ±14.15% → ±1.32% (10.7× tighter)\nExp 5B-2: 3/3 best == latest at 100k",
@@ -1485,7 +1495,7 @@ def generate_exp5b2_dreamerv3() -> Path:
     right.set(xticks=range(3), xticklabels=names, xlim=(-0.15, 2.8), ylim=(30, 103),
               ylabel="Held-out rate (%)", title="B. Task goal discovery and visible-goal conversion")
     right.text(0.03, 0.04,
-               "Pixel recon MSE: 0.000515 (−27.5% vs 5B-1; 3.81× lower vs 4b)\n"
+               "Pixel recon MSE: 0.000515* (−27.5% vs 5B-1; 3.81× lower vs 4b)\n"
                "Task critic V: 0.683–0.704; observed max 0.827 < 1.0*\n"
                "~87% of remaining failures: goal_never_visible",
                transform=right.transAxes, fontsize=9, color="#334155",

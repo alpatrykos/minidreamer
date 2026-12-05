@@ -38,14 +38,14 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 | Dreamer Baseline `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`2 seeds: 0,1`)* | `35.8% ± 9.6%` / `37.0% ± 9.2%` | `0.271` / `0.269` | `~102–113 ms/ep` (CUDA) |
 | Exp 4b Decoupled Gaussian `100k` Latest (Greedy / Stoch) | `100k` | **Held-Out `N=200`** (`3 seeds: 0,1,2`) | `47.2% ± 9.0%` / `48.5% ± 11.4%` | `0.351` / `0.342` | `+11.4` / `+11.5 pp` vs Base |
 | Exp 4b Decoupled Gaussian Best Ckpt (Greedy / Stoch) | `80k–95k` | **Held-Out `N=200`** (`3 seeds: 0,1,2`) | `51.5% ± 10.8%` / `46.8% ± 8.4%` | `0.373` / `0.329` | `exp4b_seed1 = 64.0%` |
-| **Exp 5B-1 Discrete `32×32` `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`63.3% ± 14.2%` / `66.2% ± 12.1%`** | **`0.473` / `0.469`** | **`+16.2` / `+17.7 pp` vs 4b (`p ≤ 1.05e-11`)**; `seed 0 = 79.0%` |
+| **Exp 5B-1 Discrete `32×32` `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`63.3% ± 14.1%` / `66.2% ± 12.1%`** | **`0.473` / `0.469`** | **`+16.2` / `+17.7 pp` vs 4b (`p ≤ 1.05e-11`)**; `seed 0 = 79.0%` |
 | **Exp 5B-1 Discrete `32×32` Best Ckpt (Greedy / Stoch)** | **`76k–100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`65.8% ± 11.4%` / `66.7% ± 11.4%`** | **`0.479` / `0.465`** | **`+14.3` / `+19.8 pp` vs 4b (`p ≤ 2.19e-10`)**; `92.0–93.5%` `succ\|gvis` |
-| **Exp 5B-2 RMSNorm + SiLU + Two-Hot Latest = Best (Greedy / Stoch)** | **100k** | **Held-Out N=200 (3 seeds: 0,1,2)** | **70.0% ± 1.3% / 74.0% ± 2.3%** | **0.494 / 0.502** | **95.5% / 95.1% succ\|gvis; 3/3 best == latest** |
+| **Exp 5B-2 RMSNorm + SiLU + Two-Hot Latest = Best (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`70.0% ± 1.3%` / `74.0% ± 2.3%`** | **`0.494` / `0.502`** | **`95.5% / 95.1%` `succ\|gvis`; `3/3 best == latest`** |
 
 *\*Multi-seed values report `mean ± sample std (ddof=1)` for standalone `task_actor_critic` on unseen held-out `seeds 100..299` (`N=600` pooled across 3 seeds for Exp 4b, Exp 5B-1 & Exp 5B-2; `baseline_seed2` pending).*
 
 - **Exp 5B-2:** RMSNorm + SiLU + a symlog two-hot 255-bin critic reach **70.0% ± 1.3% greedy / 74.0% ± 2.3% stoch** (+6.67 / +7.83 pp vs 5B-1; exact paired p=0.00569 / 0.000678). Cross-seed greedy **SD is 10.7× tighter**, and all three best checkpoints occur at 100k. Goal conversion is **95.5%** greedy; ~87% of remaining failures never see the goal. All six pre-registered criteria pass, with seed-2 diagnostic coverage and sync recovery detailed in [results.md](results.md). These results cover three training seeds on FourRooms.
-- **Prior progression:** Discrete RSSM (5B-1) improved held-out greedy success from 4b's 47.2% to 63.3%, but with ±14.2% cross-seed SD. Exp 5B-2 stabilizes this result while reducing pixel reconstruction MSE another 27.5%.
+- **Prior progression:** Discrete RSSM (5B-1) improved held-out greedy success from 4b's 47.2% to 63.3%, but with ±14.1% cross-seed SD. Exp 5B-2 stabilizes this result while reducing pixel reconstruction MSE another 27.5%.
 - **Why Decoupling Matters (Exp 4 → Exp 4b) & Rejected Test-Time Gating:** Coupling positive-only z-scored Plan2Explore bonuses into one Actor-Critic inflated critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0`) and a quarantined `explorer_actor_critic` with unprivileged `40%` `[20, 50]` handoff eliminated wireheading and lifted held-out `latest` performance by **`+11.4–11.5 pp`**. Zero-shot 3-seed self-normalized test-time gating was subsequently rejected as a general wrapper (`-6.3` to `-13.2 pp` on `best`, [results.md](results.md)).
 - **3× GPU-Packed RunPod Economics:** Exp 5B-2 (14.79M params) ran at **3.131 ups**, costing **$2.05 total / $0.68 per run** over **137.9 min**. Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed Exp 4b in **`99.3 min`** for **`$1.47` (`$0.49/run`)** at `4.32 ups` and Exp 5B-1 (`15.51M` vs `6.12M` params) in **`109.9 min`** for **`$1.63` (`$0.54/run`)** at **`3.99 ups`** (`92.4%` throughput retention).
 
@@ -96,6 +96,12 @@ PYTHONPATH=src python3.11 src/train_dreamer.py \
 ```
 
 ```bash
+# Exp 5B-2: RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic
+PYTHONPATH=src python3.11 src/train_dreamer.py \
+  --config configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml \
+  --output-dir artifacts/dreamer_fourrooms_exp5b2 \
+  --device cuda
+
 # Exp 5B-1: Discrete 32×32 Categorical RSSM + Decoupled Plan2Explore
 PYTHONPATH=src python3.11 src/train_dreamer.py \
   --config configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml \
