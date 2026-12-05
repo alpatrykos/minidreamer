@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import json
@@ -38,21 +39,25 @@ HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = {
         "baseline": [29.0, 42.5],        # seeds 0, 1 (seed 2 pending)
         "exp4b": [41.0, 57.5, 43.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 51.5, 59.5],    # seeds 0, 1, 2
+        "exp5b2": [69, 71.5, 69.5],
     },
     "latest_stoch": {
         "baseline": [30.5, 43.5],        # seeds 0, 1
         "exp4b": [40.0, 61.5, 44.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 55.0, 64.5],    # seeds 0, 1, 2
+        "exp5b2": [74.5, 76, 71.5],
     },
     "best_greedy": {
         "baseline": [36.5, 57.5],        # seeds 0, 1
         "exp4b": [45.0, 64.0, 45.5],     # seeds 0, 1, 2
         "exp5b1": [79.0, 59.0, 59.5],    # seeds 0, 1, 2
+        "exp5b2": [69, 71.5, 69.5],
     },
     "best_stoch": {
         "baseline": [37.0, 48.0],        # seeds 0, 1
         "exp4b": [43.0, 56.5, 41.0],     # seeds 0, 1, 2
         "exp5b1": [79.0, 56.5, 64.5],    # seeds 0, 1, 2
+        "exp5b2": [74.5, 76, 71.5],
     },
 }
 
@@ -268,9 +273,11 @@ def generate_learning_curve() -> Path:
 
 
 def generate_method_comparison() -> Path:
-    baseline_eval = _load_json(BASELINE_EVAL_PATH)
-    ppo_summary = _load_json(PPO_SUMMARY_PATH)
-    exp4_summary = _load_json(EXP4_METRICS_DIR / "run_summary.json")
+    # Frozen reference figures verified in results.md, Section 1B.
+    baseline_eval = {"random": {"success_rate": 0.03, "mean_return": 0.021},
+                     "planner_clean": {"success_rate": 0.04, "mean_return": 0.034}}
+    ppo_summary = {"success_rate": 0.14, "mean_return": 0.134}
+    exp4_summary = {"final_eval": {"greedy": {"success_rate": 0.0, "mean_return": 0.0}}}
 
     base_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["baseline"]
     exp4b_latest_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["exp4b"]
@@ -371,6 +378,21 @@ def generate_method_comparison() -> Path:
         8: list(enumerate(exp5b1_latest_ho_rets)),
         9: list(enumerate(exp5b1_best_ho_rets)),
     }
+    # Exp 5B-2 final checkpoints are also the selected best in all three seeds.
+    for mode, rets, label, color in [
+        ("latest_greedy", [0.4848, 0.5099, 0.4885], "Greedy", "#0891b2"),
+        ("latest_stoch", [0.4991, 0.5185, 0.4893], "Stoch", "#0e7490"),
+    ]:
+        wins = HELDOUT_N200_WIN_RATES[mode]["exp5b2"]
+        idx = len(methods)
+        methods.append(f"Exp 5B-2\n{label} Latest\n(3s, HO 200)")
+        win_rates.append(float(np.mean(wins)))
+        win_stds.append(float(np.std(wins, ddof=1)))
+        mean_returns.append(float(np.mean(rets)))
+        ret_stds.append(float(np.std(rets, ddof=1)))
+        colors.append(color)
+        seed_dots_win[idx] = list(enumerate(wins))
+        seed_dots_ret[idx] = list(enumerate(rets))
     seed_styles = {
         0: ("o", "#0f172a", "Seed 0"),
         1: ("D", "#facc15", "Seed 1"),
@@ -382,7 +404,7 @@ def generate_method_comparison() -> Path:
     }
 
     x = np.arange(len(methods))
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.8, 6.2))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 6.8))
 
     def _draw_panel(
         ax: plt.Axes,
@@ -435,9 +457,9 @@ def generate_method_comparison() -> Path:
             bbox={"boxstyle": "round,pad=0.22", "fc": "#f8fafc", "ec": "#cbd5e1", "lw": 0.7},
         )
         ax.text(
-            7.05,
+            8.0,
             ylim_top * 0.955,
-            "Unseen Held-Out N=200 (seeds 100..299, Greedy, ±1 SD)",
+            "Unseen Held-Out N=200 (seeds 100..299, ±1 SD)",
             ha="center",
             va="top",
             fontsize=7.8,
@@ -565,7 +587,7 @@ def generate_method_comparison() -> Path:
     )
 
     fig.suptitle(
-        "MiniGrid-FourRooms-v0 (Full-7 Actions): Full Progression from Frozen Baseline to Exp 5B-1 (32×32 Discrete RSSM)",
+        "MiniGrid-FourRooms-v0 (Full-7 Actions): Full Progression to Exp 5B-2 (RMSNorm + SiLU + Two-Hot Critic)",
         fontsize=13.0,
         fontweight="bold",
         y=0.98,
@@ -574,8 +596,8 @@ def generate_method_comparison() -> Path:
         0.5,
         0.012,
         "Left of divider: clean seed=0 evals (N=100, seeds 0..99; N=50 for Exp 3 CEM). "
-        "Right of divider: standalone task actor on unseen held-out N=200 (seeds 100..299, greedy); bars show cross-seed mean ± 1 sample SD (ddof=1) with per-seed dots.\n"
-        "Base: 2 seeds (0, 1); Exp 4b & Exp 5B-1: 3 seeds (0, 1, 2; N=600 pooled). Exp 5B-1 clears Exp 4b by +16.2 pp (latest, p=1.05e-11) and +14.3 pp (best, p=2.19e-10).",
+        "Right of divider: standalone task actor on unseen held-out N=200 (seeds 100..299; greedy except labeled stoch); bars show cross-seed mean ± 1 sample SD (ddof=1) with per-seed dots.\n"
+        "Base: 2 seeds; Exp 4b / 5B-1 / 5B-2: 3 seeds (N=600 pooled). Exp 5B-2: 70.0% ± 1.3% greedy / 74.0% ± 2.3% stoch; 3/3 best == latest at 100k.",
         ha="center",
         va="bottom",
         fontsize=7.9,
@@ -1413,16 +1435,93 @@ def generate_exp5b1_discrete_rssm() -> Path:
     return out_path
 
 
+def generate_exp5b2_dreamerv3() -> Path:
+    """Verified Stage 2 report and results.md; all rates use held-out N=200."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    fig, (left, right) = plt.subplots(1, 2, figsize=(16.8, 6.8))
+    methods = ["exp4b", "exp5b1", "exp5b2"]
+    names = ["Exp 4b", "Exp 5B-1", "Exp 5B-2"]
+    colors = ["#2563eb", "#10b981", "#0891b2"]
+    for mode, offset, hatch in [
+        ("latest_greedy", -0.19, ""), ("latest_stoch", 0.19, "//")
+    ]:
+        for i, method in enumerate(methods):
+            values = HELDOUT_N200_WIN_RATES[mode][method]
+            mean, sd = np.mean(values), np.std(values, ddof=1)
+            left.bar(i + offset, mean, width=0.34, color=colors[i], hatch=hatch,
+                     edgecolor="#1e293b", yerr=sd, capsize=4, zorder=2)
+            for seed, (value, marker, color) in enumerate(zip(
+                values, ["o", "D", "^"], ["#0f172a", "#facc15", "#f43f5e"]
+            )):
+                left.scatter(i + offset + (seed - 1) * 0.085, value,
+                             marker=marker, color=color, edgecolor="#0f172a", s=42, zorder=4)
+            left.text(i + offset, 19, f"{mean:.1f}%\n± {sd:.1f}%", ha="center",
+                      color="white", fontsize=10, weight="bold")
+    left.set(xticks=range(3), xticklabels=names, ylim=(0, 103),
+             ylabel="Held-out success (%)", title="A. Latest policy: mean ± sample SD across 3 seeds")
+    left.text(1, 88, "Greedy SD: ±14.15% → ±1.32% (10.7× tighter)\nExp 5B-2: 3/3 best == latest at 100k",
+              ha="center", color="#065f46", weight="bold", fontsize=10)
+    handles = [Patch(facecolor="white", edgecolor="#1e293b", label="Latest greedy"),
+               Patch(facecolor="white", edgecolor="#1e293b", hatch="//", label="Latest stoch")]
+    handles += [Line2D([], [], linestyle="", marker=m, color=c, markeredgecolor="#0f172a", label=f"s{i}")
+                for i, (m, c) in enumerate(zip(["o", "D", "^"], ["#0f172a", "#facc15", "#f43f5e"]))]
+    left.legend(handles=handles, loc="upper left", bbox_to_anchor=(0, -0.09), ncol=5, fontsize=9)
+
+    # Means of per-seed conditional conversion rates (not ratio of mean rates).
+    series = [
+        ([62.333333, 68.666667, 73.333333], "#ea580c", "-", "o", "Task gvis · greedy"),
+        ([63.666667, 70.666667, 77.833333], "#ea580c", "--", "s", "Task gvis · stoch"),
+        ([75.5, 92.0, 95.5], "#047857", "-", "o", "succ | gvis · greedy"),
+        ([75.5, 93.5, 95.1], "#047857", "--", "s", "succ | gvis · stoch"),
+    ]
+    for vals, color, style, marker, label in series:
+        right.plot(range(3), vals, color=color, linestyle=style, marker=marker, label=label, lw=2)
+    right.text(2.07, 97.3, "95.5% greedy", color="#047857", fontsize=9)
+    right.text(2.07, 93.1, "95.1% stoch", color="#047857", fontsize=9)
+    right.text(2.07, 77.8, "77.8% stoch", color="#9a3412", fontsize=9)
+    right.text(2.07, 72.8, "73.3% greedy", color="#9a3412", fontsize=9)
+    right.set(xticks=range(3), xticklabels=names, xlim=(-0.15, 2.8), ylim=(30, 103),
+              ylabel="Held-out rate (%)", title="B. Task goal discovery and visible-goal conversion")
+    right.text(0.03, 0.04,
+               "Pixel recon MSE: 0.000515 (−27.5% vs 5B-1; 3.81× lower vs 4b)\n"
+               "Task critic V: 0.683–0.704; observed max 0.827 < 1.0*\n"
+               "~87% of remaining failures: goal_never_visible",
+               transform=right.transAxes, fontsize=9, color="#334155",
+               bbox=dict(boxstyle="round,pad=0.5", fc="#f8fafc", ec="#cbd5e1"))
+    right.legend(loc="upper left", bbox_to_anchor=(0, -0.09), ncol=2, fontsize=9)
+    for ax in (left, right):
+        ax.grid(axis="y", alpha=0.65)
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+    fig.suptitle("Exp 5B-2 · DreamerV3 Stabilization: RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic",
+                 weight="bold", fontsize=14)
+    fig.text(0.5, 0.015,
+             "Unseen episodes 100..299: N=200 per training seed (s0, s1, s2), N=600 pooled; SD uses ddof=1. Right: per-seed means, latest checkpoints.\n"
+             "*Recon MSE and critic maximum use complete s0/s1 logs; s2 metrics were not recovered. See results.md for diagnostic coverage and sync recovery.",
+             ha="center", fontsize=8, color="#475569")
+    fig.tight_layout(rect=(0, 0.085, 1, 0.95))
+    out = PLOTS_DIR / "dreamer_exp5b2_dreamerv3.png"
+    fig.savefig(out, dpi=160)
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Regenerate tracked Dreamer figures.")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="Generate comparison and Exp 5B-2 figures without local artifacts.")
+    args = parser.parse_args()
     _apply_style()
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
-    generated = [
-        generate_learning_curve(),
-        generate_method_comparison(),
-        generate_exp4_vs_exp4b_diagnosis(),
-        generate_exp5b1_discrete_rssm(),
-        generate_reconstruction_examples(),
-    ]
+    generated = [generate_method_comparison(), generate_exp5b2_dreamerv3()]
+    if not args.summary_only:
+        generated += [
+            generate_learning_curve(), generate_exp4_vs_exp4b_diagnosis(),
+            generate_exp5b1_discrete_rssm(), generate_reconstruction_examples(),
+        ]
     for path in generated:
         size_kb = path.stat().st_size / 1024.0
         print(f"Wrote {path.relative_to(ROOT)} ({size_kb:.1f} KB)")

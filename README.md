@@ -26,7 +26,7 @@ The repository contains:
 
 ## Headline Results (`MiniGrid-FourRooms-v0`, Full-7 Actions)
 
-Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed rejection), **Exp 5B-1 Discrete `32×32` Categorical RSSM 3-seed breakthrough**, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
+Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed rejection), **Exp 5B-1 Discrete `32×32` Categorical RSSM 3-seed breakthrough**, **Exp 5B-2 DreamerV3 stabilization**, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
 
 | Method | Training Env Steps | Eval Split (`N`, Seeds) | Win Rate | Mean Return | Notes |
 |:---|---:|:---|---:|---:|:---|
@@ -40,14 +40,18 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 | Exp 4b Decoupled Gaussian Best Ckpt (Greedy / Stoch) | `80k–95k` | **Held-Out `N=200`** (`3 seeds: 0,1,2`) | `51.5% ± 10.8%` / `46.8% ± 8.4%` | `0.373` / `0.329` | `exp4b_seed1 = 64.0%` |
 | **Exp 5B-1 Discrete `32×32` `100k` Latest (Greedy / Stoch)** | **`100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`63.3% ± 14.2%` / `66.2% ± 12.1%`** | **`0.473` / `0.469`** | **`+16.2` / `+17.7 pp` vs 4b (`p ≤ 1.05e-11`)**; `seed 0 = 79.0%` |
 | **Exp 5B-1 Discrete `32×32` Best Ckpt (Greedy / Stoch)** | **`76k–100k`** | **Held-Out `N=200` (`3 seeds: 0,1,2`)** | **`65.8% ± 11.4%` / `66.7% ± 11.4%`** | **`0.479` / `0.465`** | **`+14.3` / `+19.8 pp` vs 4b (`p ≤ 2.19e-10`)**; `92.0–93.5%` `succ\|gvis` |
+| **Exp 5B-2 RMSNorm + SiLU + Two-Hot Latest = Best (Greedy / Stoch)** | **100k** | **Held-Out N=200 (3 seeds: 0,1,2)** | **70.0% ± 1.3% / 74.0% ± 2.3%** | **0.494 / 0.502** | **95.5% / 95.1% succ\|gvis; 3/3 best == latest** |
 
-*\*Multi-seed values report `mean ± sample std (ddof=1)` for standalone `task_actor_critic` on unseen held-out `seeds 100..299` (`N=600` pooled across 3 seeds for Exp 4b & Exp 5B-1; `baseline_seed2` pending).*
+*\*Multi-seed values report `mean ± sample std (ddof=1)` for standalone `task_actor_critic` on unseen held-out `seeds 100..299` (`N=600` pooled across 3 seeds for Exp 4b, Exp 5B-1 & Exp 5B-2; `baseline_seed2` pending).*
 
-- **Exp 5B-1 Breakthrough (Discrete `32×32` Categorical RSSM):** Swapping only the 32-d Gaussian latent for DreamerV2/V3 `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing jumped 3-seed unseen held-out success (`N=600` pooled) by **`+16.2 pp` (`latest` greedy, `63.3%`, `p=1.05e-11`)**, **`+17.7 pp` (`latest` stoch, `66.2%`, `p=5.13e-14`)**, **`+14.3 pp` (`best` greedy, `65.8%`, `p=2.19e-10`)**, and **`+19.8 pp` (`best` stoch, `66.7%`, `p=8.57e-19`)**, with **`seed 0` reaching `79.0%` (`158/200`)**. Pixel recon MSE dropped **`2.76×`** (`0.00071` vs `0.00196`) and goal conversion (`succ|gvis`) hit **`92.0%–93.5%`** across all 3 seeds with `0` NaNs across `60,250` updates. *Caveat:* cross-seed std widened (`±14.2%` latest greedy) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), motivating **Exp 5B-2** (LayerNorm/RMSNorm + DreamerV3 Symlog Two-Hot critic).
+- **Exp 5B-2:** RMSNorm + SiLU + a symlog two-hot 255-bin critic reach **70.0% ± 1.3% greedy / 74.0% ± 2.3% stoch** (+6.67 / +7.83 pp vs 5B-1; exact paired p=0.00569 / 0.000678). Cross-seed greedy **SD is 10.7× tighter**, and all three best checkpoints occur at 100k. Goal conversion is **95.5%** greedy; ~87% of remaining failures never see the goal. All six pre-registered criteria pass, with seed-2 diagnostic coverage and sync recovery detailed in [results.md](results.md). These results cover three training seeds on FourRooms.
+- **Prior progression:** Discrete RSSM (5B-1) improved held-out greedy success from 4b's 47.2% to 63.3%, but with ±14.2% cross-seed SD. Exp 5B-2 stabilizes this result while reducing pixel reconstruction MSE another 27.5%.
 - **Why Decoupling Matters (Exp 4 → Exp 4b) & Rejected Test-Time Gating:** Coupling positive-only z-scored Plan2Explore bonuses into one Actor-Critic inflated critic value above `R_max = 1.0` (`V = 1.88–2.20`), causing termination-avoidance wireheading (`0.0%` wins). Decoupling into a pure-extrinsic `task_actor_critic` (`V < 1.0`) and a quarantined `explorer_actor_critic` with unprivileged `40%` `[20, 50]` handoff eliminated wireheading and lifted held-out `latest` performance by **`+11.4–11.5 pp`**. Zero-shot 3-seed self-normalized test-time gating was subsequently rejected as a general wrapper (`-6.3` to `-13.2 pp` on `best`, [results.md](results.md)).
-- **3× GPU-Packed RunPod Economics:** Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed Exp 4b in **`99.3 min`** for **`$1.47` (`$0.49/run`)** at `4.32 ups` and Exp 5B-1 (`15.51M` vs `6.12M` params) in **`109.9 min`** for **`$1.63` (`$0.54/run`)** at **`3.99 ups`** (`92.4%` throughput retention).
+- **3× GPU-Packed RunPod Economics:** Exp 5B-2 (14.79M params) ran at **3.131 ups**, costing **$2.05 total / $0.68 per run** over **137.9 min**. Packing 3 concurrent 100k runs onto one RTX 4090 SECURE pod completed Exp 4b in **`99.3 min`** for **`$1.47` (`$0.49/run`)** at `4.32 ups` and Exp 5B-1 (`15.51M` vs `6.12M` params) in **`109.9 min`** for **`$1.63` (`$0.54/run`)** at **`3.99 ups`** (`92.4%` throughput retention).
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
+
+![Exp 5B-2 DreamerV3 Stabilization](plots/dreamer_exp5b2_dreamerv3.png)
 
 ![Exp 5B-1 Discrete 32×32 Categorical RSSM Breakthrough](plots/dreamer_exp5b1_discrete_rssm.png)
 
@@ -92,7 +96,7 @@ PYTHONPATH=src python3.11 src/train_dreamer.py \
 ```
 
 ```bash
-# Exp 5B-1 (Best): Discrete 32×32 Categorical RSSM + Decoupled Plan2Explore
+# Exp 5B-1: Discrete 32×32 Categorical RSSM + Decoupled Plan2Explore
 PYTHONPATH=src python3.11 src/train_dreamer.py \
   --config configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml \
   --output-dir artifacts/dreamer_fourrooms_exp5b1 \
@@ -227,7 +231,8 @@ PYTHONPATH=src python3.11 src/train_world_model.py \
 
 ```bash
 .venv/bin/python -m pytest -v
-.venv/bin/python scripts/generate_dreamer_plots.py
+.venv/bin/python scripts/generate_dreamer_plots.py --summary-only
+# Omit --summary-only for historical figures requiring local artifacts.
 ```
 
 ## Notes
