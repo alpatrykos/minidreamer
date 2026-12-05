@@ -247,3 +247,133 @@ SENSITIVE_KEY_MARKERS = SENSITIVE_KEY_SUBSTRINGS
 BEARER_TOKEN_PATTERN = _BEARER_PATTERN
 PRIVATE_KEY_BLOCK_PATTERN = _PRIVATE_KEY_BLOCK_PATTERN
 validate_https_url = validate_api_base
+
+# PR 2 policies are additive: the legacy helpers above retain their contracts.
+from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class SecurityPolicy:
+    reserved_job_names: frozenset[str] = RESERVED_JOB_NAMES
+    max_jobs: int = 8
+    job_name_pattern: str = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    host_key_mode: Literal['tofu_per_run', 'user_known_hosts'] = 'tofu_per_run'
+    snapshot_excluded_dirs: frozenset[str] = frozenset()
+    sensitive_key_markers: tuple[str, ...] = SENSITIVE_KEY_SUBSTRINGS
+    max_status_bytes: int = 1 << 20
+    max_inventory_entries: int = 100_000
+
+    @classmethod
+    def from_mapping(cls, data):
+        if not isinstance(data, Mapping):
+            raise ValueError('security policy must be a mapping')
+        values = dict(data)
+        for name in ('reserved_job_names', 'snapshot_excluded_dirs', 'sensitive_key_markers'):
+            if name in values and isinstance(values[name], (str, bytes, Mapping)):
+                raise ValueError('expected collection for ' + name)
+        for name in ('reserved_job_names', 'snapshot_excluded_dirs'):
+            if name in values:
+                values[name] = frozenset(values[name])
+        if 'sensitive_key_markers' in values:
+            values['sensitive_key_markers'] = tuple(values['sensitive_key_markers'])
+        try:
+            result = cls(**values)
+            result.validate()
+            return result
+        except TypeError as error:
+            raise ValueError('invalid security policy') from error
+
+    def validate(self):
+        if self.host_key_mode not in ('tofu_per_run', 'user_known_hosts'):
+            raise ValueError('invalid host key mode')
+        for value in (self.max_jobs, self.max_status_bytes, self.max_inventory_entries):
+            if type(value) is not int or value <= 0:
+                raise ValueError('security limits must be positive integers')
+        if not isinstance(self.job_name_pattern, str):
+            raise ValueError('invalid job name pattern')
+        if any(not isinstance(m, str) or not m for m in self.sensitive_key_markers):
+            raise ValueError('invalid sensitive marker')
+        try:
+            re.compile(self.job_name_pattern)
+        except re.error as error:
+            raise ValueError('invalid job name pattern') from error
+
+    def validate_job_name(self, name):
+        if (not isinstance(name, str) or not re.fullmatch(self.job_name_pattern, name)
+                or name.casefold() in {v.casefold() for v in RESERVED_JOB_NAMES | self.reserved_job_names}):
+            raise ValueError('invalid or reserved job name')
+        return name
+
+    def validate_job_names_unique(self, names):
+        seen = set()
+        for name in names:
+            self.validate_job_name(name)
+            if name.casefold() in seen:
+                raise ValueError('case-insensitive duplicate job name')
+            seen.add(name.casefold())
+
+    def validate_remote_path(self, path, *, name):
+        return validate_remote_path(path, name=name)
+
+    def validate_artifact_relpath(self, path):
+        reserved = {v.casefold() for v in RESERVED_JOB_NAMES | self.reserved_job_names}
+        if (not isinstance(path, str) or not path or '\\' in path
+                or any(ord(c) < 32 or ord(c) == 127 for c in path)
+                or any(p in ('', '.', '..') for p in path.split('/'))
+                or any(p.casefold() in reserved - {'logs'} for p in path.split('/'))
+                or path.casefold() == 'logs'):
+            raise ValueError('unsafe artifact relative path')
+        return path
+
+
+class SecretRegistry:
+    def __init__(self, secrets=(), *, policy=None):
+        self.policy = policy or SecurityPolicy()
+        self._secrets = set()
+        for value in secrets:
+            self.register(value)
+
+    def register(self, value):
+        if isinstance(value, str) and value:
+            self._secrets.add(value)
+
+    def _sensitive(self, key):
+        key = str(key).upper()
+        return key not in ALLOWED_PUBLIC_KEY_NAMES and any(
+            marker.upper() in key for marker in self.policy.sensitive_key_markers)
+
+    def _env_pair(self, value):
+        if isinstance(value, str) and '=' in value:
+            key, secret = value.split('=', 1)
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) and self._sensitive(key):
+                return key, secret
+        return None
+
+    def register_env(self, env):
+        if isinstance(env, Mapping):
+            for key, value in env.items():
+                if isinstance(key, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) and self._sensitive(key):
+                    self.register(value)
+        elif isinstance(env, Sequence) and not isinstance(env, (str, bytes)):
+            for item in env:
+                pair = self._env_pair(item)
+                if pair:
+                    self.register(pair[1])
+
+    def redact_text(self, text):
+        return scrub_secrets(str(text), secrets=sorted(self._secrets, key=len, reverse=True))
+
+    def redact_object(self, value):
+        def visit(item):
+            if isinstance(item, Mapping):
+                return {k: '<redacted>' if self._sensitive(k) else visit(v)
+                        for k, v in item.items()}
+            if isinstance(item, Sequence) and not isinstance(item, (str, bytes)):
+                return [f'{pair[0]}=<redacted>' if (pair := self._env_pair(v)) else visit(v)
+                        for v in item]
+            if isinstance(item, (str, BaseException)):
+                return self.redact_text(item)
+            return item
+        return visit(value)

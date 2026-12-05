@@ -35,3 +35,108 @@ def _write_text_atomic(path: str | Path, content: str, *, mode: int | None = 0o6
 def atomic_write_json(path: str | Path, payload: dict[str, Any], *, mode: int | None = 0o600) -> None:
     content = json.dumps(payload, indent=2, sort_keys=True)
     _write_text_atomic(path, content, mode=mode)
+
+
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from typing import Protocol
+from .security import SecretRegistry
+
+
+def _timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ManifestStore(Protocol):
+    def update(self, **fields: Any) -> None: ...
+    def event(self, state: str, **detail: Any) -> None: ...
+    def snapshot(self) -> dict[str, Any]: ...
+
+
+class JsonManifestStore:
+    def __init__(self, path, *, redactor=None):
+        self.path = Path(path)
+        self.redactor = redactor or SecretRegistry()
+        self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def update(self, **fields):
+        data = self.redactor.redact_object({**self._data, **fields})
+        atomic_write_json(self.path, data, mode=0o600)
+        self._data = data
+
+    def event(self, state, **detail):
+        self.update(events=[*self._data.get('events', []),
+                            {**detail, 'state': state, 'at': _timestamp()}])
+
+    def snapshot(self):
+        return json.loads(json.dumps(self.redactor.redact_object(self._data)))
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    run_id: str
+    provider: str | None = None
+    instance_name: str | None = None
+    ttl_minutes: float | None = None
+    instance_id: str | None = None
+    hourly_usd: float | None = None
+    verified: bool = False
+
+
+class RunLedger:
+    def __init__(self, path=None, *, redactor=None):
+        self.path = Path(path) if path is not None else Path('~/.local/state/cloudpack/ledger.jsonl').expanduser()
+        self.redactor = redactor or SecretRegistry()
+
+    def _append(self, event, **data):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(self.redactor.redact_object(dict(event=event, at=_timestamp(), **data))) + '\n').encode()
+        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            if os.write(fd, line) != len(line):
+                raise OSError('short ledger write')
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def intent(self, run_id, provider, instance_name, ttl_minutes):
+        self._append('intent', run_id=run_id, provider=provider, instance_name=instance_name, ttl_minutes=ttl_minutes)
+
+    def created(self, run_id, instance_id, hourly_usd):
+        self._append('created', run_id=run_id, instance_id=instance_id, hourly_usd=hourly_usd)
+
+    def terminated(self, run_id, instance_id, *, verified):
+        self._append('terminated', run_id=run_id, instance_id=instance_id, verified=verified)
+
+    def open_entries(self):
+        if not self.path.exists():
+            return []
+        entries, intents = {}, {}
+        lines = self.path.read_text().splitlines()
+        for i, line in enumerate(lines):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                if not any(v.strip() for v in lines[i + 1:]):
+                    break  # interrupted final append cannot close a run
+                raise
+            run_id = event['run_id']
+            if event['event'] == 'intent':
+                intents[run_id] = LedgerEntry(**{k: v for k, v in event.items()
+                                               if k in LedgerEntry.__dataclass_fields__})
+                entries[(run_id, None)] = intents[run_id]
+            elif event['event'] == 'created':
+                entries.pop((run_id, None), None)
+                data = asdict(intents.get(run_id, LedgerEntry(run_id)))
+                data.update(instance_id=event['instance_id'], hourly_usd=event['hourly_usd'], verified=False)
+                entries[(run_id, event['instance_id'])] = LedgerEntry(**data)
+            elif event['event'] == 'terminated':
+                key = (run_id, event['instance_id'])
+                if key in entries:
+                    data = asdict(entries[key])
+                    data['verified'] = event['verified']
+                    entries[key] = LedgerEntry(**data)
+        return [entry for entry in entries.values() if not entry.verified]
