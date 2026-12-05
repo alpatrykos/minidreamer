@@ -211,3 +211,125 @@ def wait_for_ssh_target(
     raise TimeoutError(
         f"Timed out waiting for public SSH mapping on RunPod pod {pod_id}: {redact_for_manifest(latest_pod)}"
     )
+
+
+# The opt-in provider deliberately does not inherit the legacy client's patch hooks.
+from .base import (Instance, SshEndpoint, ProviderError, CapacityUnavailable,
+                   InsufficientFunds, AuthError, InvalidRequest)
+from cloudpack.security import SecretRegistry, validate_public_key, validate_remote_path
+import math
+
+
+class RunPodProvider:
+    name = 'runpod'
+
+    def __init__(self, api_key, api_base=RUNPOD_API_BASE, *, opener=None, redactor=None):
+        self.api_base = validate_api_base(api_base)
+        self.api_key = api_key
+        self.redactor = redactor or SecretRegistry()
+        self.redactor.register(api_key)
+        self.opener = getattr(opener, 'open', opener) or urllib.request.build_opener(_NoRedirectHandler()).open
+
+    def request(self, method, path, payload=None):
+        req = urllib.request.Request(self.api_base + path, method=method,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json'})
+        try:
+            with self.opener(req, timeout=60) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise ProviderError('provider response too large')
+                if not 200 <= response.status < 300:
+                    self._error(response.status, raw.decode(errors='replace'))
+                data = json.loads(raw) if raw else {}
+                if isinstance(data, dict) and data.get('error'):
+                    self._error(400, str(data['error']))
+                return data
+        except urllib.error.HTTPError as error:
+            self._error(error.code, error.read(65536).decode(errors='replace'))
+        except (OSError, ValueError) as error:
+            raise ProviderError(self.redactor.redact_text(error)) from None
+
+    def _error(self, status, message):
+        text = message.lower()
+        kind = ProviderError
+        if status in (401, 403):
+            kind = AuthError
+        elif any(s in text for s in ('insufficient funds', 'insufficient balance', 'not enough balance')):
+            kind = InsufficientFunds
+        elif any(s in text for s in ('out of stock', 'out-of-stock', 'unavailable gpu', 'gpu unavailable',
+                                    'gpu is not available', 'insufficient supply', 'no available',
+                                    'no instances available', 'no longer any instances available')):
+            kind = CapacityUnavailable
+        elif 400 <= status < 500:
+            kind = InvalidRequest
+        raise kind(self.redactor.redact_text(message))
+
+    @staticmethod
+    def boot_command(ttl_seconds):
+        if type(ttl_seconds) is not int or ttl_seconds <= 0:
+            raise ValueError('TTL must be positive')
+        return ('mkdir -p /run/sshd /root/.ssh /etc/ssh/sshd_config.d; chmod 700 /root/.ssh; '
+                'printf "%s\\n" "$PUBLIC_KEY" > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; '
+                'printf "%s\\n" "PasswordAuthentication no" "PermitRootLogin prohibit-password" '
+                '"KbdInteractiveAuthentication no" "ChallengeResponseAuthentication no" "PubkeyAuthentication yes" '
+                '"AllowAgentForwarding no" "AllowTcpForwarding no" > /etc/ssh/sshd_config.d/00-cloudpack.conf; '
+                '/usr/sbin/sshd; '
+                '( f=/run/cloudpack-deadline; echo $(( $(date +%s) + ' + str(ttl_seconds) + ' )) > "$f"; '
+                'while :; do d=$(cat "$f" 2>/dev/null) || break; case "$d" in ""|*[!0-9]*) break;; esac; '
+                '[ "$(date +%s)" -lt "$d" ] || break; sleep 20; done; '
+                'runpodctl remove pod "$RUNPOD_POD_ID" ) & sleep infinity')
+
+    def _instance(self, data):
+        rate = data.get('costPerHr', data.get('cost'))
+        if rate is not None and (type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0):
+            raise ProviderError('invalid hourly rate')
+        return Instance(data.get('id', data.get('podId', '')), data.get('name', ''),
+                        str(data.get('desiredStatus', data.get('status', 'unknown'))).lower(), rate,
+                        self.redactor.redact_object(data))
+
+    def get_balance(self):
+        return None  # No balance field/endpoint verified in preserved REST manifests.
+
+    def quote(self, rung, security_tier):
+        return rung.declared_hourly_usd
+
+    def create(self, request):
+        validate_public_key(request.ssh_public_key)
+        self.redactor.register_env(request.env)
+        r = request.rung
+        payload = dict(name=request.name, image=request.image, cloud=request.security_tier,
+                       gpu=dict(id=r.gpu_type, count=r.gpu_count), disk=r.container_disk_gb,
+                       mounts={'persistent': {'size': r.volume_gb, 'path': '/workspace'}}, ports=['22/tcp'],
+                       env={**request.env, 'PUBLIC_KEY': request.ssh_public_key},
+                       entrypoint=['bash', '-lc'], cmd=[self.boot_command(request.ttl_seconds)])
+        for source, target in (('min_vcpu_per_gpu', 'minVcpuCountPerGpu'), ('min_vcpu_count_per_gpu', 'minVcpuCountPerGpu'),
+                               ('min_ram_per_gpu', 'minRamPerGpu'), ('allowed_cuda_versions', 'allowedCudaVersions'),
+                               ('min_cuda_version', 'minCudaVersion')):
+            if source in r.extra:
+                payload['gpu'][target] = r.extra[source]
+        if 'data_center_ids' in r.extra:
+            payload['dataCenterIds'] = r.extra['data_center_ids']
+        payload['mounts']['persistent']['path'] = validate_remote_path(r.extra.get('volume_mount_path', '/workspace'))
+        return self._instance(self.request('POST', '/pods', payload))
+
+    def get(self, instance_id):
+        return self._instance(self.request('GET', '/pods/' + validate_pod_id(instance_id)))
+
+    def destroy(self, instance_id):
+        self.request('DELETE', '/pods/' + validate_pod_id(instance_id))
+
+    def list_instances(self, name_prefix=None):
+        data = self.request('GET', '/pods')
+        rows = data if isinstance(data, list) else data.get('pods', [])
+        return [i for i in map(self._instance, rows) if i.status != 'terminated'
+                and (name_prefix is None or i.name.startswith(name_prefix))]
+
+    def wait_endpoint(self, instance_id, *, user='root', timeout_s=600, poll_s=5):
+        until = time.monotonic() + timeout_s
+        while time.monotonic() < until:
+            target = parse_ssh_target(dict(self.get(instance_id).raw), user)
+            if target:
+                return SshEndpoint(target.host, target.port, target.user)
+            time.sleep(poll_s)
+        raise TimeoutError('SSH endpoint unavailable')

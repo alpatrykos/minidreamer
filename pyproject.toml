@@ -28,6 +28,7 @@ dev = [
 ]
 
 [project.scripts]
+cloudpack = "cloudpack.cli:main"
 minidreamer-collect-random = "minidreamer.data.collect_random:main"
 minidreamer-train-world-model = "train_world_model:main"
 minidreamer-evaluate = "evaluate:main"

@@ -5,3 +5,7 @@ from cloudpack.security import scrub_secrets
 
 __version__ = "0.1.0"
 __all__ = ["atomic_write_json", "RunPodApiError", "RunPodClient", "SshTarget", "scrub_secrets"]
+
+from cloudpack.spec import RunSpec
+from cloudpack.lifecycle import RunController, SupervisorClient
+__all__ += ['RunSpec', 'RunController', 'SupervisorClient']
