@@ -18,7 +18,7 @@ def test_adapter_legacy_defaults_and_overrides(tmp_path):
     args=arguments(tmp_path)
     config={'pod':{'gpu_type_ids':['GPU','OTHER'],'volume_gb':40}}
     spec=app.build_run_spec(args,config,Path.cwd())
-    assert args.engine=='legacy'
+    assert args.engine=='cloudpack'
     assert spec.artifacts.name=='essential'
     assert len(spec.fallback.expanded_rungs())==1
     args.allow_cross_gpu_fallback=True;args.sync_policy='full';args.max_run_usd=3

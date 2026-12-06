@@ -3,6 +3,7 @@ from dataclasses import asdict
 from pathlib import Path
 import json
 import os
+import shlex
 import tempfile
 
 from cloudpack.artifacts import builtin_policy
@@ -31,6 +32,16 @@ def build_run_spec(args, remote_config, repo_root):
                      for k, v in remote_config.items()}
     root = Path(repo_root).resolve()
     pod, ssh = remote_config.get('pod') or {}, remote_config.get('ssh') or {}
+    remote = remote_config.get('remote') or {}
+    python_bin = remote.get('python_bin', remote.get('python', 'python3.11'))
+    if not isinstance(python_bin, str) or not python_bin.strip() or '\x00' in python_bin:
+        raise ValueError('remote.python_bin must be a nonempty executable name')
+    pip_args = remote.get('pip_install_args', ['-e', '.'])
+    if isinstance(pip_args, str):
+        pip_args = shlex.split(pip_args)
+    if not isinstance(pip_args, list) or not all(isinstance(arg, str) and arg and '\x00' not in arg for arg in pip_args):
+        raise ValueError('remote.pip_install_args must be a list of strings or shell-style string')
+    setup = ((python_bin, *SETUP[0][1:]), (PY, '-m', 'pip', 'install', *pip_args), SETUP[2])
     script = runpod.resolve_train_script(remote_config, getattr(args, 'train_script', None))
     jobs = runpod.parse_jobs(args, root)
     flat = jobs is None
@@ -73,7 +84,7 @@ def build_run_spec(args, remote_config, repo_root):
     mount = pod.get('volume_mount_path', '/workspace')
     spec = RunSpec(name, prefix, 'runpod', {'env': pod.get('env') or {}}, pod.get('image', runpod.DEFAULT_RUNPOD_IMAGE),
         FallbackPolicy.from_mapping(fallback), BudgetPolicy.from_mapping(budget),
-        PackSpec(tuple(packed), setup=SETUP, threads_per_job=getattr(args, 'threads_per_job', None),
+        PackSpec(tuple(packed), setup=setup, threads_per_job=getattr(args, 'threads_per_job', None),
                  thread_env_vars=THREAD_ENV, common_env={'PYTHONUNBUFFERED': '1'}),
         artifacts, SecurityPolicy(host_key_mode='user_known_hosts' if ssh.get('strict_host_key_checking') else 'tofu_per_run'),
         RemoteLayout(mount, f'{mount}/{prefix}-runs/{name}', flatten_single_job=flat),
@@ -89,6 +100,7 @@ def run(args):
     from . import runpod
     from cloudpack.lifecycle import RunController
     from cloudpack.providers.runpod import RunPodProvider
+    from cloudpack.providers.base import InstanceRequest
     config = runpod.load_runpod_config(args.remote_config)
     config = {k: v or {} for k, v in config.items()}
     spec = build_run_spec(args, config, Path.cwd())
@@ -98,7 +110,11 @@ def run(args):
     if args.dry_run:
         with tempfile.TemporaryDirectory() as directory:
             _, _, report = controller.preflight(directory, offline=True)
-        report.update(pod_payload=runpod.build_pod_payload(config, '', spec.run_name),
+        rung = spec.fallback.expanded_rungs(minimum_volume_gb=spec.pack.remote_disk_estimate_gb)[0]
+        ttl_seconds = max(1, int(report['budget_plans'][0]['ttl_minutes'] * 60))
+        request = InstanceRequest(f'{spec.name_prefix}-{spec.run_name}', rung,
+            spec.fallback.security_tier, spec.image, spec.provider_options.get('env', {}), '', ttl_seconds)
+        report.update(pod_payload=provider.build_payload(request),
                       train_script=runpod.resolve_train_script(config, args.train_script),
                       jobs=[dict(job_name=j.name, **j.labels) for j in spec.pack.jobs], threads_per_job=spec.pack.threads_per_job)
         print(json.dumps(secrets.redact_object(report), indent=2))

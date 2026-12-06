@@ -193,7 +193,7 @@ def test_artifact_failure_exits_three_and_tears_down(job_repo, monkeypatch, fail
             return subprocess.CompletedProcess(cmd, 23, "", "failed " + secret)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(runpod, "run_command", command)
-    monkeypatch.setattr(sys, "argv", ["runpod", "--remote-config", "unused", "--config", "train.yaml", "--output-dir", "out"])
+    monkeypatch.setattr(sys, "argv", ["runpod", "--engine", "legacy", "--remote-config", "unused", "--config", "train.yaml", "--output-dir", "out"])
     with pytest.raises(SystemExit) as exc:
         runpod.main()
     assert exc.value.code == 3

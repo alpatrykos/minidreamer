@@ -19,7 +19,7 @@ dependencies = [
   "torch>=2.3,<3",
   "tqdm>=4.66",
   "matplotlib>=3.8",
-  "stable-baselines3>=2.3.0",
+  "stable-baselines3>=2.3.0,<2.9",
 ]
 
 [project.optional-dependencies]

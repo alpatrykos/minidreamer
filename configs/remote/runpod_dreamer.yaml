@@ -8,3 +8,23 @@ ssh:
 
 training:
   script: src/train_dreamer.py
+
+fallback:
+  security_tier: SECURE
+  max_hourly_usd: 0.95
+  on_exhausted: abort
+  allow_cross_gpu_fallback: false
+  ladder:
+    - {gpu_type: NVIDIA GeForce RTX 4090, container_disk_gb: 50, volume_gb: 80}
+    - {gpu_type: NVIDIA GeForce RTX 4090, container_disk_gb: 30, volume_gb: 40}
+    # Cross-GPU rungs require --allow-cross-gpu-fallback.
+    - {gpu_type: NVIDIA RTX A5000, container_disk_gb: 30, volume_gb: 40, wall_time_factor: 1.5}
+    - {gpu_type: NVIDIA A40, container_disk_gb: 30, volume_gb: 40, wall_time_factor: 1.3}
+budget:
+  max_wall_minutes: 150
+  max_run_usd: 2.25
+  min_balance_reserve_usd: 0.50
+  sync_reserve_minutes: 15
+artifacts:
+  policy: essential
+  during_run_every_minutes: 10

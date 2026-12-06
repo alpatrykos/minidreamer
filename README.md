@@ -135,10 +135,10 @@ PYTHONPATH=src python3.11 src/train_dreamer.py \
 
 ### RunPod GPU Execution (MiniDreamer & World Model)
 
-Launch online MiniDreamer on a RunPod RTX 4090 Pod (auto-terminates on completion or error unless `--keep-pod` is passed):
+The default engine is `cloudpack`. It plans a bounded RTX 4090 run, syncs artifacts, and verifies teardown. First Ctrl-C stops training and saves available state before teardown. `--keep-pod` holds the pod briefly for inspection but remains bounded by the boot-time TTL.
 
 ```bash
-# Inspect payload and remote script without contacting RunPod
+# Inspect the resource ladder, budget, pack and actual boot payload offline
 ./scripts/train_dreamer_runpod.sh --dry-run
 
 # Launch single live RunPod GPU run (e.g., Exp 4b Decoupled)
@@ -147,7 +147,7 @@ RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --config configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml \
   --output-dir artifacts/dreamer_fourrooms_exp4b_runpod
 
-# Pack 3 concurrent Exp 5B-1 (Discrete 32×32 RSSM) seeds onto ONE RTX 4090 pod (~$0.54/run, $1.63 total)
+# Pack 3 concurrent Exp 5B-1 (Discrete 32×32 RSSM) seeds onto one RTX 4090 pod
 RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --remote-config configs/remote/runpod_dreamer.yaml \
   --config configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml \
@@ -155,7 +155,7 @@ RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --threads-per-job 4 \
   --output-dir artifacts/dreamer_fourrooms_exp5b1_3seed_runpod
 
-# Or pack heterogeneous name:config:seed jobs onto ONE pod (~$0.49/run for Exp 4b)
+# Or pack heterogeneous name:config:seed jobs onto one pod
 RUNPOD_API_KEY=... PYTHONPATH=src python3.11 -m minidreamer.remote.runpod \
   --remote-config configs/remote/runpod_dreamer.yaml \
   --job exp4b_seed1:configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml:1 \
@@ -173,6 +173,23 @@ RUNPOD_API_KEY=... ./scripts/train_world_model_runpod.sh
 ```
 
 Both wrappers read [configs/remote/runpod_dreamer.yaml](configs/remote/runpod_dreamer.yaml) / [configs/remote/runpod_world_model.yaml](configs/remote/runpod_world_model.yaml), upload a tracked-file source snapshot (excluding `artifacts/`), run with `--device cuda`, download outputs via hardened `rsync`, and expect SSH keys at `~/.ssh/id_ed25519(.pub)` by default.
+
+The default `--sync-policy essential` downloads telemetry and final checkpoints, plus the newest milestone for unfinished jobs; it prunes older milestones on the pod and excludes replay. Choose `--sync-policy minimal` for telemetry only or `--sync-policy full` to preserve and download all artifacts.
+
+Use `--max-wall-minutes` and `--max-run-usd` to override the YAML budget limits. When the provider cannot report balance, supply `--assume-balance-usd` with your current account credit; live preflight refuses unknown or insufficient balance. For example, append `--max-wall-minutes 45 --max-run-usd 0.70 --assume-balance-usd 5` to a launch. Dry-run shows budget refusals without contacting RunPod.
+
+The default ladder tries RTX 4090 with 50/80 GB container/volume disks, then 30/40 GB, on SECURE infrastructure below $0.95/hour. `--allow-cross-gpu-fallback` additionally enables RTX A5000 and A40; record the chosen GPU when comparing experiments. Remote YAML accepts `remote.python_bin` (or the existing `remote.python`) and `remote.pip_install_args` as a list or quoted argument string. The `stable-baselines3<2.9` cap avoids replacing the pod image’s preinstalled development PyTorch with a newer CUDA stack.
+
+For one migration cycle, select the previous launcher with `--engine legacy` or `MINIDREAMER_REMOTE_ENGINE=legacy`; an explicit flag takes precedence over the environment variable.
+
+Audit and clean up pods using the module entrypoint (these commands contact RunPod):
+
+```bash
+python -m cloudpack audit --provider runpod --prefix minidreamer --json
+python -m cloudpack reap --prefix minidreamer --older-than 180 --yes
+```
+
+Audit exits zero when no active matching pods remain. Reap only removes matching pods recorded in the local ledger unless `--include-unledgered` is explicitly supplied. `python -m cloudpack plan --spec run-spec.json` previews a serialized cloudpack run specification offline.
 
 ### Offline World-Model Training & Resume (Frozen Replay)
 

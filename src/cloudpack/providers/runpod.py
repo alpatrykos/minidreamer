@@ -310,15 +310,15 @@ class RunPodProvider:
     def quote(self, rung, security_tier):
         return rung.declared_hourly_usd
 
-    def create(self, request):
-        validate_public_key(request.ssh_public_key)
-        self.redactor.register_env(request.env)
+    @staticmethod
+    def build_payload(request):
+        """Render the create request for both provisioning and offline previews."""
         r = request.rung
         payload = dict(name=request.name, image=request.image, cloud=request.security_tier,
                        gpu=dict(id=r.gpu_type, count=r.gpu_count), disk=r.container_disk_gb,
                        mounts={'persistent': {'size': r.volume_gb, 'path': '/workspace'}}, ports=['22/tcp'],
                        env={**request.env, 'PUBLIC_KEY': request.ssh_public_key},
-                       entrypoint=['bash', '-lc'], cmd=[self.boot_command(request.ttl_seconds)])
+                       entrypoint=['bash', '-lc'], cmd=[RunPodProvider.boot_command(request.ttl_seconds)])
         for source, target in (('min_vcpu_per_gpu', 'minVcpuCountPerGpu'), ('min_vcpu_count_per_gpu', 'minVcpuCountPerGpu'),
                                ('min_ram_per_gpu', 'minRamPerGpu'), ('allowed_cuda_versions', 'allowedCudaVersions'),
                                ('min_cuda_version', 'minCudaVersion')):
@@ -327,7 +327,12 @@ class RunPodProvider:
         if 'data_center_ids' in r.extra:
             payload['dataCenterIds'] = r.extra['data_center_ids']
         payload['mounts']['persistent']['path'] = validate_remote_path(r.extra.get('volume_mount_path', '/workspace'))
-        return self._instance(self.request('POST', '/pods', payload))
+        return payload
+
+    def create(self, request):
+        validate_public_key(request.ssh_public_key)
+        self.redactor.register_env(request.env)
+        return self._instance(self.request('POST', '/pods', self.build_payload(request)))
 
     def get(self, instance_id):
         return self._instance(self.request('GET', '/pods/' + validate_pod_id(instance_id)))
