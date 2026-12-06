@@ -60,6 +60,9 @@ class FallbackPolicy(Validated):
         return tuple(r for r in self.ladder if r.volume_gb >= minimum_volume_gb
                      and (self.allow_cross_gpu_fallback or r.gpu_type == primary))
 
+    def effective_ladder(self):
+        return self.expanded_rungs()
+
     @classmethod
     def from_legacy(cls, *, gpu_type=None, gpu_type_ids=None, security_tier, max_hourly_usd,
                     allow_cross_gpu_fallback=False, **rung_options):

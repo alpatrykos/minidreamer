@@ -22,7 +22,7 @@ import tempfile
 import time
 
 CONTROL = {'.cloudpack-pack.json', 'supervisor.pid', 'supervisor.log', 'pack_status.json',
-           'deadline.json', '.deadline.lock', '.stop.json', 'src'}
+           'deadline.json', '.deadline.lock', '.stop.json', 'src', 'snapshot.tar.gz', 'supervisor.py', 'pack.json'}
 
 RESERVED = {'logs', 'multi_job_status.json', 'remote_runpod_job.json', 'pack_status.json', '.cloudpack'}
 
@@ -171,6 +171,11 @@ def extract(snapshot, destination):
 def scan(data):
     root = Path(data['run_dir'])
     classes = data.get('artifacts', {}).get('classes', [])
+    setup_log = root / 'logs/setup.log'
+    if data.get('setup') and all(Path(j['job_dir']) != root for j in data['jobs']) and setup_log.is_file() and not setup_log.is_symlink():
+        metadata = setup_log.stat()
+        yield dict(path='logs/setup.log', size_bytes=metadata.st_size, job=data['jobs'][0]['name'],
+                   artifact_class='telemetry', mtime=metadata.st_mtime, relpath='logs/setup.log')
     for job in data['jobs']:
         directory = contained(Path(job['job_dir']), root)
         if not directory.exists():
@@ -292,6 +297,7 @@ def supervise(data, pid_fd):
     os.fsync(pid_fd)
     def publish():
         status['heartbeat_at'] = time.time()
+        status['gpu_util_percent'] = gpu_utilization()
         status['stop_reason'] = reason[0]
         for job, state in zip(data['jobs'], status['jobs']):
             state['last_line'] = tail(Path(job['job_dir']) / data.get('job_log_name', 'train.log'))
@@ -444,6 +450,16 @@ def supervise(data, pid_fd):
             process.wait()
 
 
+def gpu_utilization():
+    try:
+        result = subprocess.run(['nvidia-smi', '--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'],
+                                capture_output=True, text=True, timeout=1)
+        values = [float(v) for v in result.stdout[:4096].splitlines()]
+        return values if result.returncode == 0 and all(math.isfinite(v) and 0 <= v <= 100 for v in values) else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -518,6 +534,15 @@ def main():
             previous = number(read(path)['deadline_epoch']) if path.exists() else data.get('deadline_epoch')
             epoch = min(previous, args.epoch) if previous is not None else args.epoch
             atomic(path, {'deadline_epoch': epoch})
+            # Tighten the independent boot watchdog, never extend it.
+            boot = Path('/run/cloudpack-deadline')
+            try:
+                previous_boot = int(boot.read_text())
+                # A JSON integer is also the plain digits the boot shell reads.
+                # The job deadline may be earlier to reserve time for syncing.
+                atomic(boot, int(min(previous_boot, args.epoch)))
+            except (OSError, ValueError):
+                pass
         return {'deadline_epoch': epoch}
     if args.command == 'stop':
         number(args.grace_seconds)
