@@ -412,7 +412,7 @@ def test_periodic_refresh_growing_logs_and_interrupt(rig):
     from cloudpack.artifacts import Inventory, InventoryEntry
     c = prepared_controller(rig)
     policy = replace(c.spec.artifacts,passes=(SyncPass(('telemetry',),required=False),),on_required_sync_failure='hold')
-    c.supervisor = SimpleNamespace(inventory=lambda:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+    c.supervisor = SimpleNamespace(inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
     sizes = iter((2,4)); downloads=[]
     def download(*a,**k):
         downloads.append(k['files'])
@@ -425,7 +425,7 @@ def test_periodic_refresh_growing_logs_and_interrupt(rig):
         assert (c.spec.local_output_dir/'one/train.log').stat().st_size==size
         assert (c.state,c.status,c.code)==('EXECUTE','running',0)
     assert downloads==[['one/train.log']]*2
-    c.supervisor.inventory=lambda:(_ for _ in ()).throw(OSError('temporary'))
+    c.supervisor.inventory=lambda sync_pass=None:(_ for _ in ()).throw(OSError('temporary'))
     c._sync(policy,during_run=True)
     assert (c.state,c.status,c.code)==('EXECUTE','running',0)
     from cloudpack.lifecycle import RunInterrupted
@@ -595,11 +595,11 @@ def test_manifest_symlink_refused_without_reading(rig,tmp_path):
 def test_no_telemetry_fallback_and_empty_sync(rig):
     from cloudpack.artifacts import Inventory
     c=prepared_controller(rig)
-    c.supervisor=SimpleNamespace(inventory=lambda:Inventory(()))
+    c.supervisor=SimpleNamespace(inventory=lambda sync_pass=None:Inventory(()))
     c.transport.download=lambda *a,**k:pytest.fail('empty transfer')
     c._sync();assert c.code==0
     calls=[]
-    def inventory():calls.append(1);raise OSError('offline')
+    def inventory(sync_pass=None):calls.append(1);raise OSError('offline')
     c.supervisor.inventory=inventory
     c._sync(replace(c.spec.artifacts,classes=(ArtifactClass('final',('final.txt',)),),
                     passes=(SyncPass(('final',)),),remote_retention=()))
@@ -654,7 +654,7 @@ def test_execute_two_periodic_ticks_then_ctrl_c_returns_result(rig):
     running=TelemetryStatus(1,'running',(),now[0],None,10,(),0)
     def upload(*args):
         c.supervisor=SimpleNamespace(status=lambda:running,stop=lambda **kw:replace(running,phase='finished'),
-            inventory=lambda:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+            inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
     c._upload=upload
     def download(*a,**kw):
         target=s.local_output_dir/'one/train.log';target.parent.mkdir(exist_ok=True)
