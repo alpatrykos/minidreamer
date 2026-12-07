@@ -44,14 +44,14 @@ class SupervisorClient:
         self.security = security or SecurityPolicy()
         self.redactor = redactor or SecretRegistry()
 
-    def _call(self, command, *args, timeout_s=60):
+    def _call(self, command, *args, timeout_s=60, max_bytes=None):
         argv = ['python3', self.path, command]
         if command != 'start':
             argv += ['--run-dir', self.run_dir]
         result = self.transport.run([*argv, *args], timeout_s=timeout_s)
         if result.returncode:
             raise RuntimeError(self.redactor.redact_text((result.stderr or result.stdout)[:4096]))
-        if len(result.stdout.encode()) > self.security.max_status_bytes:
+        if len(result.stdout.encode()) > (self.security.max_status_bytes if max_bytes is None else max_bytes):
             raise ValueError('supervisor response exceeds size cap')
         data = json.loads(result.stdout)
         if not isinstance(data, dict):
@@ -69,7 +69,8 @@ class SupervisorClient:
             timeout_s=grace_seconds + 10)), redactor=self.redactor)
 
     def inventory(self, sync_pass=None):
-        data = self._call('inventory', '--pass-json', json.dumps(asdict(sync_pass or SyncPass(('*',)))))
+        data = self._call('inventory', '--pass-json', json.dumps(asdict(sync_pass or SyncPass(('*',)))),
+                          max_bytes=self.security.max_inventory_bytes)
         return Inventory.from_mapping(data, security=self.security)
 
     def prune(self):
@@ -352,7 +353,9 @@ class RunController:
         state = 'EXECUTE' if during_run else 'SYNC'
         if any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents)) or any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
             raise ValueError('symlink in local output')
-        inventory = self.supervisor.inventory()
+        classes = {cls for p in policy.passes for cls in p.classes}
+        inventory_pass = SyncPass(('*',) if '*' in classes else tuple(sorted(classes)))
+        inventory = self.supervisor.inventory(sync_pass=inventory_pass)
         plan = plan_sync(inventory, policy, exit_codes={j.name: j.exit_code for j in self.telemetry.jobs} if self.telemetry else {}, security=s.security)
         for sync_pass, entries in zip(policy.passes, plan.passes):
             if telemetry_fallback:

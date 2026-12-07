@@ -183,11 +183,31 @@ def extract(snapshot, destination):
             (destination / member.name.rstrip('/')).chmod(member.mode)
 
 
-def scan(data):
+def subtree_requested(prefix, classes, requested):
+    """Conservatively prune only subtrees that cannot contain requested files.
+
+    fnmatch wildcards can cross slashes. Use literal prefixes to disprove a
+    match, and respect first-match classification before a catch-all class.
+    """
+    for item in classes:
+        if item['name'] in requested:
+            for pattern in item['patterns']:
+                literal = re.split(r'[*?\[]', pattern, maxsplit=1)[0]
+                if literal.startswith(prefix) or prefix.startswith(literal):
+                    return True
+        elif any(pattern.endswith('*') and not any(c in pattern[:-1] for c in '*?[')
+                 and prefix.startswith(pattern[:-1]) for pattern in item['patterns']):
+            return False
+    return False
+
+
+def scan(data, requested=None):
     root = Path(data['run_dir'])
     classes = data.get('artifacts', {}).get('classes', [])
+    requested = None if requested is None or '*' in requested else set(requested)
     setup_log = root / 'logs/setup.log'
-    if data.get('setup') and all(Path(j['job_dir']) != root for j in data['jobs']) and setup_log.is_file() and not setup_log.is_symlink():
+    if (requested is None or 'telemetry' in requested) and data.get('setup') and all(Path(j['job_dir']) != root for j in data['jobs']) and setup_log.is_file() and not setup_log.is_symlink():
+        contained(setup_log, root)
         metadata = setup_log.stat()
         yield dict(path='logs/setup.log', size_bytes=metadata.st_size, job=data['jobs'][0]['name'],
                    artifact_class='telemetry', mtime=metadata.st_mtime, relpath='logs/setup.log')
@@ -208,7 +228,9 @@ def scan(data):
                 return False
             return True
         for base, dirs, files in os.walk(directory, followlinks=False):
-            dirs[:] = [d for d in dirs if allowed(Path(base) / d) and not (Path(base) / d).is_symlink()]
+            dirs[:] = [d for d in dirs if allowed(Path(base) / d) and not (Path(base) / d).is_symlink()
+                       and (requested is None or subtree_requested(
+                           (Path(base) / d).relative_to(directory).as_posix() + '/', classes, requested))]
             for name in sorted(files):
                 path = Path(base) / name
                 if not allowed(path):
@@ -223,6 +245,8 @@ def scan(data):
                     continue
                 kind = next((c['name'] for c in classes
                              if any(fnmatch.fnmatchcase(relative, pattern) for pattern in c['patterns'])), None)
+                if requested is not None and kind not in requested:
+                    continue
                 yield dict(path=path.relative_to(root).as_posix(), size_bytes=metadata.st_size,
                            job=job['name'], artifact_class=kind, mtime=metadata.st_mtime, relpath=relative)
 
@@ -540,7 +564,10 @@ def main():
     if args.command == 'inventory':
         status = read(root / 'pack_status.json')
         codes = {j['name']: j['exit_code'] for j in status['jobs']}
-        return {'entries': select(list(scan(data)), json.loads(args.pass_json), codes)}
+        rule = json.loads(args.pass_json)
+        # Validate before walking; select also validates the pass for prune callers.
+        select((), rule, codes)
+        return {'entries': select(scan(data, rule['classes']), rule, codes)}
     if args.command == 'set-deadline':
         path = contained(root / 'deadline.json', root)
         # flock serializes competing earlier-only updates on POSIX pods.

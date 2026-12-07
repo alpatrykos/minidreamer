@@ -264,6 +264,7 @@ class SecurityPolicy:
     sensitive_key_markers: tuple[str, ...] = SENSITIVE_KEY_SUBSTRINGS
     max_status_bytes: int = 1 << 20
     max_inventory_entries: int = 100_000
+    max_inventory_bytes: int = 32 * 1024 * 1024
 
     @classmethod
     def from_mapping(cls, data):
@@ -288,7 +289,7 @@ class SecurityPolicy:
     def validate(self):
         if self.host_key_mode not in ('tofu_per_run', 'user_known_hosts'):
             raise ValueError('invalid host key mode')
-        for value in (self.max_jobs, self.max_status_bytes, self.max_inventory_entries):
+        for value in (self.max_jobs, self.max_status_bytes, self.max_inventory_entries, self.max_inventory_bytes):
             if type(value) is not int or value <= 0:
                 raise ValueError('security limits must be positive integers')
         if not isinstance(self.job_name_pattern, str):
