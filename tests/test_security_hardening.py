@@ -684,7 +684,7 @@ def test_l1_readme_has_no_local_user_paths():
 
 def test_l2_shell_scripts_avoid_leading_colon_pythonpath():
     scripts = sorted((REPO_ROOT / "scripts").glob("*.sh"))
-    assert len(scripts) == 8
+    assert len(scripts) == 9
     for script in scripts:
         content = script.read_text(encoding="utf-8")
         assert '${PYTHONPATH:-}:' not in content, f"Leading-colon PYTHONPATH in {script.name}"
