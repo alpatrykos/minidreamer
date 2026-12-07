@@ -1,0 +1,1678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniDreamer · Interactive Dream Inspector</title>
+<style>
+  :root {
+    --bg: #0a0e17;
+    --panel: #111827;
+    --panel-alt: #161f33;
+    --border: #22304a;
+    --border-bright: #33486e;
+    --text: #e6edf7;
+    --muted: #8ea1bd;
+    --dim: #5e7290;
+    --cyan: #38bdf8;
+    --cyan-soft: rgba(56, 189, 248, 0.16);
+    --emerald: #22c55e;
+    --emerald-soft: rgba(34, 197, 94, 0.16);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.16);
+    --rose: #f43f5e;
+    --rose-soft: rgba(244, 63, 94, 0.16);
+    --purple: #a78bfa;
+    --purple-soft: rgba(167, 139, 250, 0.16);
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .app {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 14px 16px 28px;
+  }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    margin-bottom: 12px;
+  }
+  .brand {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border-bright);
+    background: var(--panel-alt);
+    color: var(--text);
+  }
+  .badge.live { border-color: rgba(34,197,94,0.45); background: var(--emerald-soft); color: #86efac; }
+  .badge.replay { border-color: rgba(56,189,248,0.45); background: var(--cyan-soft); color: #7dd3fc; }
+  .badge.goal-on { border-color: rgba(34,197,94,0.55); background: var(--emerald-soft); color: #86efac; }
+  .badge.goal-off { border-color: var(--border); background: rgba(94,114,144,0.14); color: var(--muted); }
+  .badge.cf-on { border-color: rgba(244,63,94,0.55); background: var(--rose-soft); color: #fda4af; }
+  .badge.win { border-color: rgba(34,197,94,0.6); background: var(--emerald-soft); color: #4ade80; }
+  .badge.miss { border-color: rgba(245,158,11,0.5); background: var(--amber-soft); color: #fcd34d; }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .meta-line {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .controls-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    margin-bottom: 12px;
+  }
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ctrl-sep {
+    width: 1px;
+    height: 24px;
+    background: var(--border);
+    margin: 0 2px;
+  }
+  label.ctrl-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  button, select, input[type="number"] {
+    background: var(--panel-alt);
+    color: var(--text);
+    border: 1px solid var(--border-bright);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-family: var(--sans);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) {
+    background: #1f2c46;
+    border-color: var(--cyan);
+  }
+  button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--cyan);
+    color: #e0f2fe;
+    font-weight: 600;
+  }
+  button.primary:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.32);
+  }
+  button.cf-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-color: rgba(244, 63, 94, 0.45);
+    background: rgba(244, 63, 94, 0.1);
+    color: #fecdd3;
+  }
+  button.cf-toggle.active {
+    background: rgba(244, 63, 94, 0.28);
+    border-color: var(--rose);
+    color: #fff;
+    box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.25);
+  }
+  .switch-pill {
+    width: 28px;
+    height: 15px;
+    border-radius: 999px;
+    background: #334155;
+    position: relative;
+    transition: background 0.15s;
+  }
+  .switch-pill::after {
+    content: "";
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #fff;
+    top: 2px;
+    left: 2px;
+    transition: transform 0.15s;
+  }
+  button.cf-toggle.active .switch-pill { background: var(--rose); }
+  button.cf-toggle.active .switch-pill::after { transform: translateX(13px); }
+
+  input[type="number"] {
+    width: 78px;
+    font-family: var(--mono);
+  }
+  input[type="range"] {
+    accent-color: var(--cyan);
+    cursor: pointer;
+  }
+  .scrubber-wrap {
+    flex: 1 1 280px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 240px;
+  }
+  .scrubber-track {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .scrubber-ticks {
+    height: 6px;
+    position: relative;
+    background: #0d1422;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .tick-mark {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+  }
+  .cf-banner {
+    display: none;
+    background: linear-gradient(90deg, rgba(244,63,94,0.16), rgba(245,158,11,0.12));
+    border: 1px solid rgba(244,63,94,0.5);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .cf-banner.visible { display: flex; }
+  .cf-metrics {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .cf-metric-val { font-weight: 700; color: #fda4af; }
+  .error-banner {
+    display: none;
+    background: var(--rose-soft);
+    border: 1px solid var(--rose);
+    color: #fecdd3;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .error-banner.visible { display: block; }
+
+  .grid-main {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.65fr 1.05fr;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .grid-telemetry {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr 1.15fr;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 1180px) {
+    .grid-main { grid-template-columns: 1fr 1fr; }
+    .grid-telemetry { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 680px) {
+    .grid-main { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .card-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .frame-pair {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    justify-content: center;
+  }
+  .frame-box {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .frame-box.hidden { display: none; }
+  .frame-tag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .frame-tag.cf { color: #fda4af; }
+  .pixel-img {
+    width: 100%;
+    max-width: 210px;
+    aspect-ratio: 1 / 1;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border-radius: 6px;
+    border: 1px solid var(--border-bright);
+    background: #060910;
+    display: block;
+  }
+  .pixel-img.cf-border {
+    border-color: rgba(244, 63, 94, 0.7);
+  }
+  .pixel-img.map-img {
+    max-width: 220px;
+  }
+  .stat-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    background: #0c1220;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  .stat-row b { color: var(--text); }
+
+  /* Dream panel */
+  .dream-top {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .dream-viewer {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .dream-viewer .pixel-img {
+    width: 132px;
+    max-width: 132px;
+  }
+  .dream-info {
+    flex: 1;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dream-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dream-slider-row input[type="range"] { flex: 1; }
+  .filmstrip {
+    display: grid;
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+    gap: 3px;
+  }
+  @media (max-width: 1340px) {
+    .filmstrip { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  }
+  .thumb {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2px;
+    background: #0b101b;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+  }
+  .thumb img {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    image-rendering: pixelated;
+    display: block;
+    border-radius: 2px;
+  }
+  .thumb span {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--muted);
+  }
+  .thumb.active {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 1px var(--cyan);
+  }
+  .thumb.reward-hit {
+    border-color: var(--emerald);
+    background: rgba(34, 197, 94, 0.14);
+  }
+  .chart-box {
+    width: 100%;
+    background: #0b111e;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px;
+  }
+  svg.chart-svg {
+    width: 100%;
+    display: block;
+    overflow: visible;
+  }
+
+  /* Telemetry */
+  .kpi-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .kpi {
+    flex: 1 1 95px;
+    background: #0c1220;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 9px;
+  }
+  .kpi-label {
+    font-size: 10.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .kpi-val {
+    font-family: var(--mono);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  .kpi-val.exp { color: var(--purple); }
+  .kpi-val.cf { color: var(--rose); }
+  .action-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .action-row {
+    display: grid;
+    grid-template-columns: 62px 1fr 54px;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .action-bar-bg {
+    height: 15px;
+    background: #0b111e;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    position: relative;
+    overflow: hidden;
+  }
+  .action-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #0284c7, #38bdf8);
+    border-radius: 3px;
+    transition: width 0.12s;
+  }
+  .action-bar-exp {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 4px;
+    background: var(--purple);
+    opacity: 0.9;
+  }
+  .action-bar-cf {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--rose);
+    box-shadow: 0 0 4px var(--rose);
+  }
+  .latent-wrap {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  canvas.latent-canvas {
+    width: 196px;
+    height: 196px;
+    image-rendering: pixelated;
+    border: 1px solid var(--border-bright);
+    border-radius: 6px;
+    background: #060910;
+  }
+  .latent-legend {
+    flex: 1;
+    min-width: 140px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .footer {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    border: 1px solid var(--border-bright);
+    border-radius: 4px;
+    background: #0c1220;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text);
+  }
+  .honesty-note {
+    color: #cbd5e1;
+    border-left: 3px solid var(--cyan);
+    padding-left: 10px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- TOP BAR -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-row">
+        <h1>MiniDreamer · Dream Inspector</h1>
+        <span id="mode-badge" class="badge live"><span class="dot"></span><span id="mode-text">LIVE</span></span>
+        <span id="status-badge" class="badge goal-off">STEP 0</span>
+        <span id="goal-badge" class="badge goal-off">NO GOAL IN VIEW</span>
+      </div>
+      <div id="meta-line" class="meta-line">Loading checkpoint metadata...</div>
+    </div>
+    <div class="ctrl-group">
+      <button id="cf-toggle-btn" class="cf-toggle" title="Paint green goal pixels gray (G := R) before encoding, without mutating real env state (Key: G)">
+        <span class="switch-pill"></span>
+        <span>Erase Green Goal (Counterfactual)</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="error-banner" class="error-banner"></div>
+
+  <!-- CONTROLS BAR -->
+  <div id="controls-live" class="controls-bar" style="display:none;">
+    <div class="ctrl-group">
+      <label class="ctrl-label" for="seed-input">Seed</label>
+      <input id="seed-input" type="number" min="0" max="2147483647" value="100">
+      <button id="btn-reset" title="Reset episode to seed (Key: R)">Reset</button>
+    </div>
+    <div class="ctrl-sep"></div>
+    <div class="ctrl-group">
+      <label class="ctrl-label" for="policy-select">Policy</label>
+      <select id="policy-select">
+        <option value="greedy">Task Greedy</option>
+        <option value="stoch">Task Stoch</option>
+        <option value="explorer">Explorer</option>
+      </select>
+      <button id="btn-agent-step" class="primary" title="Take one agent step (Key: Space)">Agent Step</button>
+      <button id="btn-live-play" title="Toggle auto-play (Key: P)">Play</button>
+    </div>
+    <div class="ctrl-sep"></div>
+    <div class="ctrl-group" id="manual-actions">
+      <label class="ctrl-label">Manual</label>
+      <button data-act="0" title="Turn Left (A / ArrowLeft)">Left</button>
+      <button data-act="2" title="Move Forward (W / ArrowUp)">Forward</button>
+      <button data-act="1" title="Turn Right (D / ArrowRight)">Right</button>
+      <button data-act="3" title="Pickup">Pickup</button>
+      <button data-act="4" title="Drop">Drop</button>
+      <button data-act="5" title="Toggle">Toggle</button>
+      <button data-act="6" title="Done">Done</button>
+    </div>
+  </div>
+
+  <div id="controls-replay" class="controls-bar" style="display:none;">
+    <div class="ctrl-group">
+      <label class="ctrl-label" for="ep-select">Episode</label>
+      <select id="ep-select"></select>
+    </div>
+    <div class="ctrl-sep"></div>
+    <div class="ctrl-group">
+      <button id="btn-prev-step">Prev</button>
+      <button id="btn-replay-play" class="primary">Play</button>
+      <button id="btn-next-step">Next</button>
+      <button id="btn-jump-goal" title="Jump to next goal-visible step">Next Goal Frame</button>
+    </div>
+    <div class="scrubber-wrap">
+      <div class="scrubber-track">
+        <input id="step-scrubber" type="range" min="0" max="0" value="0">
+        <div id="scrubber-ticks" class="scrubber-ticks" title="Green ticks = goal visible in ego view"></div>
+      </div>
+      <span id="scrubber-label" class="meta-line">0 / 0</span>
+    </div>
+  </div>
+
+  <!-- COUNTERFACTUAL DELTA BANNER -->
+  <div id="cf-banner" class="cf-banner">
+    <div>
+      <strong>Counterfactual Intervention Active:</strong>
+      Green goal pixels painted gray (<code>G := R</code>, matching <code>diagnostics.py</code>) before encoder + posterior update. Real episode state is untouched.
+    </div>
+    <div class="cf-metrics" id="cf-metrics"></div>
+  </div>
+
+  <!-- MAIN VISUAL ROW -->
+  <div class="grid-main">
+    <!-- 1. REAL OBSERVATION -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">1. Real Ego Observation (64×64)</div>
+          <div class="card-sub">What the agent actually sees (7×7 partial view).</div>
+        </div>
+      </div>
+      <div class="frame-pair">
+        <div class="frame-box">
+          <span class="frame-tag">Normal Input</span>
+          <img id="img-obs-normal" class="pixel-img" alt="Real egocentric observation">
+        </div>
+        <div id="box-obs-cf" class="frame-box hidden">
+          <span class="frame-tag cf">Erased (G:=R)</span>
+          <img id="img-obs-cf" class="pixel-img cf-border" alt="Counterfactual erased-goal observation">
+        </div>
+      </div>
+      <div id="obs-stats" class="stat-row"></div>
+    </div>
+
+    <!-- 2. RECONSTRUCTION -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">2. World-Model Reconstruction</div>
+          <div class="card-sub">Decoded from RSSM belief <code>(h_t, z_t)</code>.</div>
+        </div>
+      </div>
+      <div class="frame-pair">
+        <div class="frame-box">
+          <span class="frame-tag">Normal Recon</span>
+          <img id="img-recon-normal" class="pixel-img" alt="World-model reconstruction">
+        </div>
+        <div id="box-recon-cf" class="frame-box hidden">
+          <span class="frame-tag cf">CF Recon</span>
+          <img id="img-recon-cf" class="pixel-img cf-border" alt="Counterfactual world-model reconstruction">
+        </div>
+      </div>
+      <div id="recon-stats" class="stat-row"></div>
+    </div>
+
+    <!-- 3. 15-STEP DREAM -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">3. 15-Step Imagined Future ("Dream")</div>
+          <div class="card-sub">Open-loop rollout inside the RSSM prior — zero real frames after step <code>t</code>.</div>
+        </div>
+        <div class="ctrl-group">
+          <button id="btn-dream-play" style="padding:3px 8px;font-size:11px;">Animate Dream</button>
+          <span id="dream-summary-badge" class="badge">h=1..15</span>
+        </div>
+      </div>
+      <div id="dream-missing-note" class="card-sub" style="display:none;color:#fcd34d;"></div>
+      <div class="dream-top">
+        <div class="dream-viewer">
+          <div class="frame-box">
+            <span class="frame-tag" id="dream-frame-tag">Normal h=1</span>
+            <img id="img-dream-normal" class="pixel-img" alt="Imagined future frame">
+          </div>
+          <div id="box-dream-cf" class="frame-box hidden">
+            <span class="frame-tag cf" id="dream-cf-tag">CF h=1</span>
+            <img id="img-dream-cf" class="pixel-img cf-border" alt="Counterfactual imagined future frame">
+          </div>
+        </div>
+        <div class="dream-info">
+          <div class="dream-slider-row">
+            <label class="ctrl-label" for="dream-slider">Horizon</label>
+            <input id="dream-slider" type="range" min="1" max="15" value="1">
+            <span id="dream-h-label" class="meta-line">h=1/15</span>
+          </div>
+          <div id="dream-step-stats" class="stat-row"></div>
+          <div class="chart-box">
+            <svg id="dream-chart" class="chart-svg" viewBox="0 0 360 88" height="88"></svg>
+          </div>
+        </div>
+      </div>
+      <div id="dream-filmstrip" class="filmstrip"></div>
+    </div>
+
+    <!-- 4. TOP-DOWN MAP & EPISODE TIMELINE -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">4. Top-Down Room Map</div>
+          <div class="card-sub" style="color:#fcd34d;">Observer map — hidden from the agent.</div>
+        </div>
+      </div>
+      <div class="frame-pair">
+        <div class="frame-box">
+          <img id="img-topdown" class="pixel-img map-img" alt="Top-down observer map">
+        </div>
+      </div>
+      <div id="ep-stats" class="stat-row"></div>
+      <div class="chart-box" title="Episode V_task trajectory (green tint = goal visible)">
+        <div class="card-sub" style="font-size:10.5px;margin-bottom:2px;">Episode <code>V_task</code> Timeline</div>
+        <svg id="timeline-chart" class="chart-svg" viewBox="0 0 260 56" height="56"></svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- TELEMETRY ROW -->
+  <div class="grid-telemetry">
+    <!-- CRITIC -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Value Critic &amp; Distribution</div>
+          <div id="critic-sub" class="card-sub">Expected future return from current latent state.</div>
+        </div>
+      </div>
+      <div class="kpi-row" id="critic-kpis"></div>
+      <div class="chart-box">
+        <svg id="critic-chart" class="chart-svg" viewBox="0 0 420 138" height="138"></svg>
+      </div>
+    </div>
+
+    <!-- ACTION PROBS -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Action Probabilities</div>
+          <div id="action-sub" class="card-sub">Cyan = Task Actor · Purple = Explorer · Rose line = Counterfactual.</div>
+        </div>
+      </div>
+      <div id="action-list" class="action-list"></div>
+      <div id="action-stats" class="stat-row"></div>
+    </div>
+
+    <!-- LATENT CODE -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title" id="latent-title">RSSM Stochastic Latent State</div>
+          <div id="latent-sub" class="card-sub">Posterior distribution over discrete categorical codes.</div>
+        </div>
+      </div>
+      <div class="latent-wrap">
+        <canvas id="latent-canvas" class="latent-canvas" width="192" height="192"></canvas>
+        <div class="latent-legend">
+          <div id="latent-stats" class="stat-row" style="flex-direction:column;gap:4px;"></div>
+          <div id="latent-explainer">
+            Each row is one of 32 categorical variables across 32 discrete classes. Bright cells show high posterior probability; cyan outlines mark the deterministic argmax code used at evaluation.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <div class="footer">
+    <div id="honesty-note" class="honesty-note">
+      MiniDreamer is a Dreamer-style world-model agent using selected DreamerV3 stabilization components (32×32 discrete categorical RSSM, 1% unimix, KL balancing, RMSNorm+SiLU MLPs, symlog two-hot 255-bin critic, EMA return normalization) + decoupled Plan2Explore — not full official DreamerV3.
+    </div>
+    <div id="shortcuts-bar">
+      Shortcuts:
+      <span class="kbd">Space</span> Agent step ·
+      <span class="kbd">P</span> Play/Pause ·
+      <span class="kbd">G</span> Toggle Erase-Goal Counterfactual ·
+      <span class="kbd">A</span>/<span class="kbd">←</span> Left ·
+      <span class="kbd">W</span>/<span class="kbd">↑</span> Forward ·
+      <span class="kbd">D</span>/<span class="kbd">→</span> Right ·
+      <span class="kbd">R</span> Reset
+    </div>
+  </div>
+</div>
+
+<script id="minidreamer-replay-data" type="application/json">__MINIDREAMER_EMBEDDED_DATA__</script>
+<script>
+(() => {
+  "use strict";
+
+  const MODE = "__MINIDREAMER_MODE__";
+  let EMBEDDED = null;
+  try {
+    const raw = document.getElementById("minidreamer-replay-data").textContent.trim();
+    if (raw && raw !== "null") EMBEDDED = JSON.parse(raw);
+  } catch (err) {
+    console.error("Failed to parse embedded replay data:", err);
+  }
+
+  const state = {
+    mode: MODE,
+    eraseGoal: false,
+    policy: "greedy",
+    dreamH: 1,
+    dreamTimer: null,
+    playTimer: null,
+    busy: false,
+    snapshot: null,
+    metadata: null,
+    // Replay state
+    epIndex: 0,
+    stepIndex: 0,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showError(msg) {
+    const el = $("error-banner");
+    if (!msg) {
+      el.classList.remove("visible");
+      el.textContent = "";
+    } else {
+      el.textContent = msg;
+      el.classList.add("visible");
+    }
+  }
+
+  function pngUri(b64) {
+    return b64 ? "data:image/png;base64," + b64 : "";
+  }
+
+  function fmtNum(v, digits = 3) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    return Number(v).toFixed(digits);
+  }
+
+  function fmtSigned(v, digits = 3) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    const n = Number(v);
+    return (n >= 0 ? "+" : "") + n.toFixed(digits);
+  }
+
+  function getCriticBins(branchDist) {
+    const meta = state.metadata || {};
+    const symlog = (branchDist && branchDist.bins_symlog) || meta.critic_bins_symlog || [];
+    const real = (branchDist && branchDist.bins_real) || meta.critic_bins_real || [];
+    return { symlog, real };
+  }
+
+  function activeMetadata() {
+    if (state.mode === "replay" && EMBEDDED) return EMBEDDED.metadata;
+    return (state.snapshot && state.snapshot.metadata) || state.metadata || {};
+  }
+
+  // ---------- LIVE API ----------
+  async function apiFetch(url, options = {}) {
+    state.busy = true;
+    try {
+      const resp = await fetch(url, options);
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || ("HTTP " + resp.status));
+      }
+      showError(null);
+      return data;
+    } catch (err) {
+      showError(String(err.message || err));
+      return null;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function liveLoadState() {
+    const q = new URLSearchParams({
+      erase_goal: state.eraseGoal ? "1" : "0",
+      policy: state.policy,
+    });
+    const snap = await apiFetch("/api/state?" + q.toString());
+    if (snap) {
+      state.snapshot = snap;
+      state.metadata = snap.metadata || state.metadata;
+      renderAll();
+    }
+  }
+
+  async function liveReset(seed) {
+    stopAutoPlay();
+    const snap = await apiFetch("/api/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seed: Number(seed), policy: state.policy, erase_goal: state.eraseGoal }),
+    });
+    if (snap) {
+      state.snapshot = snap;
+      state.metadata = snap.metadata || state.metadata;
+      state.dreamH = 1;
+      renderAll();
+    }
+  }
+
+  async function liveStep(action) {
+    if (state.busy) return;
+    if (state.snapshot && state.snapshot.done) {
+      stopAutoPlay();
+      return;
+    }
+    const snap = await apiFetch("/api/step", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, policy: state.policy, erase_goal: state.eraseGoal }),
+    });
+    if (snap) {
+      state.snapshot = snap;
+      state.metadata = snap.metadata || state.metadata;
+      if (snap.done) stopAutoPlay();
+      renderAll();
+    }
+  }
+
+  async function liveToggleCounterfactual(nextVal) {
+    state.eraseGoal = Boolean(nextVal);
+    const snap = await apiFetch("/api/counterfactual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ erase_goal: state.eraseGoal, policy: state.policy }),
+    });
+    if (snap) {
+      state.snapshot = snap;
+      state.metadata = snap.metadata || state.metadata;
+      renderAll();
+    }
+  }
+
+  // ---------- REPLAY MODE ----------
+  function currentReplayEpisode() {
+    if (!EMBEDDED || !EMBEDDED.episodes || !EMBEDDED.episodes.length) return null;
+    return EMBEDDED.episodes[state.epIndex] || EMBEDDED.episodes[0];
+  }
+
+  function loadReplayStep(epIdx, stepIdx) {
+    if (!EMBEDDED || !EMBEDDED.episodes.length) return;
+    state.epIndex = Math.max(0, Math.min(EMBEDDED.episodes.length - 1, epIdx));
+    const ep = EMBEDDED.episodes[state.epIndex];
+    state.stepIndex = Math.max(0, Math.min(ep.steps.length - 1, stepIdx));
+    const rawStep = ep.steps[state.stepIndex];
+    // Build episode history slice up to current step
+    const hist = ep.steps.slice(0, state.stepIndex + 1).map((s) => ({
+      step: s.step,
+      v_task: s.normal.v_task,
+      v_explorer: s.normal.v_explorer,
+      goal_visible: s.goal_visible,
+      reward: s.last_reward,
+    }));
+    state.snapshot = { ...rawStep, history: hist, metadata: EMBEDDED.metadata };
+    state.metadata = EMBEDDED.metadata;
+    updateReplayControls();
+    renderAll();
+  }
+
+  function updateReplayControls() {
+    const ep = currentReplayEpisode();
+    if (!ep) return;
+    const maxIdx = Math.max(0, ep.steps.length - 1);
+    const scrub = $("step-scrubber");
+    scrub.max = String(maxIdx);
+    scrub.value = String(state.stepIndex);
+    $("scrubber-label").textContent = "step " + state.stepIndex + " / " + maxIdx;
+    $("btn-prev-step").disabled = state.stepIndex <= 0;
+    $("btn-next-step").disabled = state.stepIndex >= maxIdx;
+
+    // Render goal_visible ticks along scrubber
+    const ticks = $("scrubber-ticks");
+    ticks.innerHTML = "";
+    const denom = Math.max(1, maxIdx);
+    ep.steps.forEach((s, i) => {
+      if (s.goal_visible || s.normal.dream) {
+        const div = document.createElement("div");
+        div.className = "tick-mark";
+        div.style.left = ((i / denom) * 100).toFixed(2) + "%";
+        div.style.background = s.goal_visible ? "#22c55e" : "rgba(56,189,248,0.4)";
+        ticks.appendChild(div);
+      }
+    });
+  }
+
+  // ---------- RENDERING ----------
+  function renderHeader() {
+    const snap = state.snapshot;
+    const meta = activeMetadata();
+    if (!snap) return;
+
+    const modeBadge = $("mode-badge");
+    modeBadge.className = "badge " + (state.mode === "live" ? "live" : "replay");
+    $("mode-text").textContent = state.mode === "live" ? "LIVE SERVER" : "STANDALONE REPLAY";
+
+    const st = $("status-badge");
+    if (snap.done) {
+      if (snap.cumulative_return > 0) {
+        st.className = "badge win";
+        st.textContent = "WIN · STEP " + snap.step + " · R=" + fmtNum(snap.cumulative_return, 3);
+      } else {
+        st.className = "badge miss";
+        st.textContent = "TIMEOUT · STEP " + snap.step;
+      }
+    } else {
+      st.className = "badge";
+      st.textContent = "SEED " + snap.seed + " · STEP " + snap.step;
+    }
+
+    const gb = $("goal-badge");
+    if (snap.goal_visible) {
+      gb.className = "badge goal-on";
+      gb.textContent = "GOAL VISIBLE (" + snap.green_pixel_count + " px)";
+    } else {
+      gb.className = "badge goal-off";
+      gb.textContent = "NO GOAL IN VIEW";
+    }
+
+    const paramsM = meta.param_count ? (meta.param_count / 1e6).toFixed(2) + "M params" : "";
+    const stepsK = meta.env_steps ? (meta.env_steps / 1000).toFixed(1) + "k steps" : "";
+    const parts = [meta.checkpoint_name, meta.env_id, meta.architecture_summary, paramsM, stepsK].filter(Boolean);
+    $("meta-line").textContent = parts.join(" · ");
+    if (meta.honesty_note) $("honesty-note").textContent = meta.honesty_note;
+
+    const cfBtn = $("cf-toggle-btn");
+    cfBtn.classList.toggle("active", state.eraseGoal);
+
+    // Sync explorer option availability
+    const polSel = $("policy-select");
+    if (polSel) {
+      const expOpt = polSel.querySelector('option[value="explorer"]');
+      if (expOpt) expOpt.disabled = !meta.has_explorer_actor;
+    }
+    // Sync manual action buttons to action_dim
+    const manualBtns = document.querySelectorAll("#manual-actions button[data-act]");
+    manualBtns.forEach((b) => {
+      const act = Number(b.getAttribute("data-act"));
+      b.style.display = act < (meta.action_dim || 7) ? "" : "none";
+    });
+  }
+
+  function renderCounterfactualBanner() {
+    const snap = state.snapshot;
+    const banner = $("cf-banner");
+    const cf = snap && snap.counterfactual;
+    if (!state.eraseGoal) {
+      banner.classList.remove("visible");
+      return;
+    }
+    banner.classList.add("visible");
+    const metricsEl = $("cf-metrics");
+    if (!cf) {
+      metricsEl.innerHTML = '<span>No green goal counterfactual recorded on this non-goal step. Jump to a <b style="color:#86efac;">GOAL VISIBLE</b> step!</span>';
+      return;
+    }
+    const d = cf.delta || {};
+    metricsEl.innerHTML =
+      '<span>Painted Gray: <span class="cf-metric-val">' + cf.pixels_painted + ' px</span></span>' +
+      '<span>Δ V_task: <span class="cf-metric-val">' + fmtSigned(d.v_task, 4) + '</span></span>' +
+      '<span>Δ Peak Dream r̂: <span class="cf-metric-val">' + fmtSigned(d.peak_dream_reward, 4) + '</span></span>' +
+      '<span>Δ Peak p(done): <span class="cf-metric-val">' + fmtSigned(d.peak_dream_done, 4) + '</span></span>' +
+      '<span>Action Shift (TV): <span class="cf-metric-val">' + fmtNum((d.action_tv_shift || 0) * 100, 1) + '%</span></span>';
+  }
+
+  function renderVisualPanels() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const norm = snap.normal;
+    const cf = state.eraseGoal ? snap.counterfactual : null;
+    const cfBranch = cf ? cf.branch : null;
+
+    // 1. Real obs
+    $("img-obs-normal").src = pngUri(norm.obs_png);
+    $("box-obs-cf").classList.toggle("hidden", !cfBranch);
+    if (cfBranch) $("img-obs-cf").src = pngUri(cfBranch.obs_png);
+
+    const gs = norm.green_summary || {};
+    $("obs-stats").innerHTML =
+      '<span>Green px: <b>' + (gs.green_pixel_count ?? 0) + '</b></span>' +
+      '<span>Max G-excess: <b>' + fmtNum(gs.max_green_excess, 3) + '</b></span>' +
+      '<span>Last act: <b>' + (snap.last_action_name || "start") + '</b></span>';
+
+    // 2. Recon
+    $("img-recon-normal").src = pngUri(norm.recon_png);
+    $("box-recon-cf").classList.toggle("hidden", !cfBranch || !cfBranch.recon_png);
+    if (cfBranch && cfBranch.recon_png) $("img-recon-cf").src = pngUri(cfBranch.recon_png);
+
+    const ratioTxt = gs.decoded_to_true_ratio !== null && gs.decoded_to_true_ratio !== undefined
+      ? (gs.decoded_to_true_ratio * 100).toFixed(0) + "%"
+      : "—";
+    $("recon-stats").innerHTML =
+      '<span>Recon MSE: <b>' + fmtNum(norm.recon_mse, 5) + '</b></span>' +
+      '<span>Green fidelity: <b>' + ratioTxt + '</b></span>' +
+      (cfBranch ? '<span>CF MSE: <b style="color:#fda4af;">' + fmtNum(cfBranch.recon_mse, 5) + '</b></span>' : "");
+
+    // 4. Top-down map
+    const mapImg = $("img-topdown");
+    if (snap.top_down_png) {
+      mapImg.src = pngUri(snap.top_down_png);
+      mapImg.style.display = "block";
+    } else {
+      mapImg.style.display = "none";
+    }
+    const posTxt = snap.agent_pos ? "(" + snap.agent_pos[0] + "," + snap.agent_pos[1] + ")" : "—";
+    $("ep-stats").innerHTML =
+      '<span>Step: <b>' + snap.step + '</b></span>' +
+      '<span>Return: <b>' + fmtNum(snap.cumulative_return, 3) + '</b></span>' +
+      '<span>Pos: <b>' + posTxt + '</b></span>';
+
+    renderTimelineChart(snap.history || []);
+    renderDreamPanel(norm.dream, cfBranch ? cfBranch.dream : null);
+  }
+
+  function renderDreamPanel(dream, cfDream) {
+    const missingEl = $("dream-missing-note");
+    const strip = $("dream-filmstrip");
+    if (!dream || !dream.steps || !dream.steps.length) {
+      missingEl.style.display = "block";
+      missingEl.textContent = "Dream rollout was skipped on this intermediate replay step to keep the standalone HTML compact. Scrub to a cyan/green tick or a goal-visible step to inspect the full 15-step dream.";
+      strip.innerHTML = "";
+      $("dream-step-stats").innerHTML = "<span>No dream recorded at this step.</span>";
+      $("dream-chart").innerHTML = "";
+      return;
+    }
+    missingEl.style.display = "none";
+    const H = dream.steps.length;
+    if (state.dreamH < 1 || state.dreamH > H) state.dreamH = 1;
+    const slider = $("dream-slider");
+    slider.max = String(H);
+    slider.value = String(state.dreamH);
+    $("dream-h-label").textContent = "h=" + state.dreamH + "/" + H;
+    $("dream-summary-badge").textContent = "peak r̂=" + fmtNum(dream.peak_reward, 3) + " @h=" + dream.peak_reward_step;
+
+    const cur = dream.steps[state.dreamH - 1];
+    const cfCur = cfDream && cfDream.steps && cfDream.steps[state.dreamH - 1];
+
+    $("dream-frame-tag").textContent = "Normal h=" + cur.h + " (" + cur.action_name + ")";
+    $("img-dream-normal").src = pngUri(cur.frame_png);
+    $("box-dream-cf").classList.toggle("hidden", !cfCur);
+    if (cfCur) {
+      $("dream-cf-tag").textContent = "CF h=" + cfCur.h + " (" + cfCur.action_name + ")";
+      $("img-dream-cf").src = pngUri(cfCur.frame_png);
+    }
+
+    $("dream-step-stats").innerHTML =
+      '<span>Act: <b>' + cur.action_name + '</b> (' + (cur.action_prob * 100).toFixed(0) + '%)</span>' +
+      '<span>r̂: <b style="color:#4ade80;">' + fmtNum(cur.reward, 4) + '</b></span>' +
+      '<span>p(done): <b style="color:#fbbf24;">' + (cur.done_prob * 100).toFixed(1) + '%</b></span>' +
+      '<span>V(z_h): <b>' + fmtNum(cur.v_task, 3) + '</b></span>' +
+      (cfCur ? '<span>CF r̂: <b style="color:#fda4af;">' + fmtNum(cfCur.reward, 4) + '</b></span>' : "");
+
+    // Filmstrip
+    strip.innerHTML = "";
+    dream.steps.forEach((st) => {
+      const div = document.createElement("div");
+      const hit = st.reward >= 0.1 || st.done_prob >= 0.35;
+      div.className = "thumb" + (st.h === state.dreamH ? " active" : "") + (hit ? " reward-hit" : "");
+      div.title = "h=" + st.h + " act=" + st.action_name + " r̂=" + fmtNum(st.reward, 3) + " p(done)=" + (st.done_prob * 100).toFixed(1) + "%";
+      div.innerHTML = '<img src="' + pngUri(st.frame_png) + '" alt="h' + st.h + '"><span>' + st.h + '</span>';
+      div.addEventListener("click", () => {
+        state.dreamH = st.h;
+        renderDreamPanel(dream, cfDream);
+      });
+      strip.appendChild(div);
+    });
+
+    // Dream reward & p(done) SVG chart
+    const svg = $("dream-chart");
+    const W = 360, Ht = 88, padL = 28, padR = 8, padT = 10, padB = 18;
+    const plotW = W - padL - padR, plotH = Ht - padT - padB;
+    const maxVal = Math.max(
+      1.0,
+      ...dream.steps.map((s) => Math.max(s.reward, s.done_prob)),
+      ...(cfDream ? cfDream.steps.map((s) => Math.max(s.reward, s.done_prob)) : [0])
+    );
+    const xOf = (idx) => padL + ((idx + 0.5) / H) * plotW;
+    const yOf = (val) => padT + plotH - (Math.max(0, Math.min(maxVal, val)) / maxVal) * plotH;
+
+    let html = "";
+    // Grid lines
+    [0, 0.5, 1.0].forEach((g) => {
+      const y = yOf(g);
+      html += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#1f2a3e" stroke-dasharray="2,2"/>';
+      html += '<text x="' + (padL - 4) + '" y="' + (y + 3) + '" fill="#64748b" font-size="9" text-anchor="end" font-family="monospace">' + g.toFixed(1) + '</text>';
+    });
+    // Highlight current horizon
+    const curX = xOf(state.dreamH - 1);
+    html += '<rect x="' + (curX - plotW / H / 2) + '" y="' + padT + '" width="' + (plotW / H) + '" height="' + plotH + '" fill="rgba(56,189,248,0.14)"/>';
+
+    // Reward bars (emerald)
+    const barW = Math.max(4, (plotW / H) * 0.55);
+    dream.steps.forEach((s, i) => {
+      const x = xOf(i) - barW / 2;
+      const y = yOf(s.reward);
+      const h = Math.max(0, yOf(0) - y);
+      html += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" fill="#22c55e" opacity="0.8" rx="1"/>';
+    });
+
+    // p(done) polyline (amber)
+    const donePts = dream.steps.map((s, i) => xOf(i).toFixed(1) + "," + yOf(s.done_prob).toFixed(1)).join(" ");
+    html += '<polyline fill="none" stroke="#f59e0b" stroke-width="2" points="' + donePts + '"/>';
+
+    // Counterfactual reward overlay (rose dashed)
+    if (cfDream && cfDream.steps) {
+      const cfPts = cfDream.steps.map((s, i) => xOf(i).toFixed(1) + "," + yOf(s.reward).toFixed(1)).join(" ");
+      html += '<polyline fill="none" stroke="#f43f5e" stroke-width="2" stroke-dasharray="4,2" points="' + cfPts + '"/>';
+    }
+
+    // Legend & x labels
+    html += '<text x="' + padL + '" y="' + (Ht - 4) + '" fill="#4ade80" font-size="9" font-family="monospace">■ r̂</text>';
+    html += '<text x="' + (padL + 30) + '" y="' + (Ht - 4) + '" fill="#fbbf24" font-size="9" font-family="monospace">━ p(done)</text>';
+    if (cfDream) {
+      html += '<text x="' + (padL + 95) + '" y="' + (Ht - 4) + '" fill="#fda4af" font-size="9" font-family="monospace">┄ CF r̂</text>';
+    }
+    html += '<text x="' + (W - padR) + '" y="' + (Ht - 4) + '" fill="#64748b" font-size="9" text-anchor="end" font-family="monospace">horizon h=1..' + H + '</text>';
+    svg.innerHTML = html;
+  }
+
+  function renderTimelineChart(history) {
+    const svg = $("timeline-chart");
+    const W = 260, H = 56, padL = 24, padR = 6, padT = 6, padB = 12;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    if (!history.length) { svg.innerHTML = ""; return; }
+    const vals = history.map((h) => h.v_task);
+    const yMin = Math.min(0, ...vals);
+    const yMax = Math.max(1.0, ...vals);
+    const span = Math.max(1e-3, yMax - yMin);
+    const n = Math.max(1, history.length - 1);
+    const xOf = (i) => padL + (history.length === 1 ? plotW / 2 : (i / n) * plotW);
+    const yOf = (v) => padT + plotH - ((v - yMin) / span) * plotH;
+
+    let html = "";
+    // Green vertical bands on goal_visible steps
+    const bandW = Math.max(2, plotW / Math.max(1, history.length));
+    history.forEach((h, i) => {
+      if (h.goal_visible) {
+        html += '<rect x="' + (xOf(i) - bandW / 2).toFixed(1) + '" y="' + padT + '" width="' + bandW.toFixed(1) + '" height="' + plotH + '" fill="rgba(34,197,94,0.22)"/>';
+      }
+    });
+    // Reference lines 0 and 1
+    [0, 1].forEach((ref) => {
+      if (ref >= yMin && ref <= yMax) {
+        const y = yOf(ref);
+        html += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#22304a" stroke-dasharray="2,2"/>';
+        html += '<text x="' + (padL - 3) + '" y="' + (y + 3).toFixed(1) + '" fill="#64748b" font-size="8.5" text-anchor="end" font-family="monospace">' + ref + '</text>';
+      }
+    });
+    const pts = history.map((h, i) => xOf(i).toFixed(1) + "," + yOf(h.v_task).toFixed(1)).join(" ");
+    html += '<polyline fill="none" stroke="#38bdf8" stroke-width="1.8" points="' + pts + '"/>';
+    const last = history[history.length - 1];
+    html += '<circle cx="' + xOf(history.length - 1).toFixed(1) + '" cy="' + yOf(last.v_task).toFixed(1) + '" r="3" fill="#38bdf8"/>';
+    svg.innerHTML = html;
+  }
+
+  function renderCritic() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const norm = snap.normal;
+    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+
+    let kpiHtml = '<div class="kpi"><div class="kpi-label">V_task (Normal)</div><div class="kpi-val">' + fmtNum(norm.v_task, 4) + '</div></div>';
+    if (cf) {
+      const dv = cf.v_task - norm.v_task;
+      kpiHtml += '<div class="kpi"><div class="kpi-label">V_task (Erased Goal)</div><div class="kpi-val cf">' + fmtNum(cf.v_task, 4) + ' <span style="font-size:11px;">(' + fmtSigned(dv, 3) + ')</span></div></div>';
+    }
+    if (norm.v_explorer !== null && norm.v_explorer !== undefined) {
+      kpiHtml += '<div class="kpi"><div class="kpi-label">V_explorer</div><div class="kpi-val exp">' + fmtNum(norm.v_explorer, 4) + '</div></div>';
+    }
+    $("critic-kpis").innerHTML = kpiHtml;
+
+    const dist = norm.critic_dist;
+    const svg = $("critic-chart");
+    const W = 420, H = 138, padL = 32, padR = 12, padT = 16, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+
+    if (dist.type === "twohot") {
+      $("critic-sub").textContent = "Symlog Two-Hot " + dist.num_bins + "-bin distribution (zoomed onto active value range; cyan = normal, rose = counterfactual).";
+      const { symlog, real } = getCriticBins(dist);
+      let [lo, hi] = dist.zoom_window || [0, dist.probs.length - 1];
+      if (cf && cf.critic_dist && cf.critic_dist.zoom_window) {
+        lo = Math.min(lo, cf.critic_dist.zoom_window[0]);
+        hi = Math.max(hi, cf.critic_dist.zoom_window[1]);
+      }
+      const sliceN = Math.max(1, hi - lo + 1);
+      const normSlice = dist.probs.slice(lo, hi + 1);
+      const cfSlice = cf && cf.critic_dist ? cf.critic_dist.probs.slice(lo, hi + 1) : null;
+      const maxP = Math.max(0.05, ...normSlice, ...(cfSlice || [0]));
+
+      const xOf = (i) => padL + (i / sliceN) * plotW;
+      const barW = Math.max(2, plotW / sliceN - 1);
+      const yOf = (p) => padT + plotH - (p / maxP) * plotH;
+
+      let html = "";
+      // Horizontal grid
+      [0, maxP * 0.5, maxP].forEach((p) => {
+        const y = yOf(p);
+        html += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#1f2a3e" stroke-dasharray="2,2"/>';
+        html += '<text x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" fill="#64748b" font-size="9" text-anchor="end" font-family="monospace">' + (p * 100).toFixed(0) + '%</text>';
+      });
+
+      // Normal bars
+      normSlice.forEach((p, i) => {
+        const x = xOf(i);
+        const y = yOf(p);
+        const bh = Math.max(0, yOf(0) - y);
+        html += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="#38bdf8" opacity="0.78" rx="1"/>';
+      });
+
+      // Counterfactual bars overlay
+      if (cfSlice) {
+        cfSlice.forEach((p, i) => {
+          const x = xOf(i) + barW * 0.18;
+          const y = yOf(p);
+          const bh = Math.max(0, yOf(0) - y);
+          html += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + (barW * 0.64).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="#f43f5e" opacity="0.72" rx="1"/>';
+        });
+      }
+
+      // X-axis tick labels (real-space values)
+      const tickCount = Math.min(6, sliceN);
+      for (let t = 0; t <= tickCount; t++) {
+        const i = Math.min(sliceN - 1, Math.round((t / tickCount) * (sliceN - 1)));
+        const binIdx = lo + i;
+        const val = real.length > binIdx ? real[binIdx] : (symlog.length > binIdx ? symlog[binIdx] : binIdx);
+        const x = xOf(i) + barW / 2;
+        html += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" fill="#8ea1bd" font-size="9.5" text-anchor="middle" font-family="monospace">' + Number(val).toFixed(2) + '</text>';
+      }
+      html += '<text x="' + (W - padR) + '" y="11" fill="#8ea1bd" font-size="9" text-anchor="end" font-family="monospace">bins ' + lo + '..' + hi + ' · H=' + fmtNum(dist.entropy, 2) + ' nats</text>';
+      svg.innerHTML = html;
+    } else {
+      $("critic-sub").textContent = "Scalar MSE Value Critic (no distributional bins in this checkpoint).";
+      const maxV = Math.max(1.2, Math.abs(norm.v_task) + 0.2, cf ? Math.abs(cf.v_task) + 0.2 : 0);
+      const xOf = (v) => padL + ((Math.max(0, Math.min(maxV, v))) / maxV) * plotW;
+      let html = "";
+      html += '<rect x="' + padL + '" y="36" width="' + plotW + '" height="18" fill="#161f33" rx="4"/>';
+      html += '<rect x="' + padL + '" y="36" width="' + Math.max(2, xOf(norm.v_task) - padL).toFixed(1) + '" height="18" fill="#38bdf8" rx="4"/>';
+      html += '<text x="' + padL + '" y="30" fill="#7dd3fc" font-size="10.5" font-family="monospace">Normal V_task = ' + fmtNum(norm.v_task, 4) + '</text>';
+      if (cf) {
+        html += '<rect x="' + padL + '" y="76" width="' + plotW + '" height="18" fill="#161f33" rx="4"/>';
+        html += '<rect x="' + padL + '" y="76" width="' + Math.max(2, xOf(cf.v_task) - padL).toFixed(1) + '" height="18" fill="#f43f5e" rx="4"/>';
+        html += '<text x="' + padL + '" y="70" fill="#fda4af" font-size="10.5" font-family="monospace">Counterfactual V_task = ' + fmtNum(cf.v_task, 4) + '</text>';
+      }
+      const x1 = xOf(1.0);
+      html += '<line x1="' + x1.toFixed(1) + '" y1="30" x2="' + x1.toFixed(1) + '" y2="104" stroke="#f59e0b" stroke-dasharray="3,2"/>';
+      html += '<text x="' + x1.toFixed(1) + '" y="118" fill="#fbbf24" font-size="9.5" text-anchor="middle" font-family="monospace">R_max = 1.0</text>';
+      svg.innerHTML = html;
+    }
+  }
+
+  function renderActions() {
+    const snap = state.snapshot;
+    const meta = activeMetadata();
+    if (!snap) return;
+    const norm = snap.normal;
+    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+    const names = meta.action_names || norm.task_action_probs.map((_, i) => "act_" + i);
+    const list = $("action-list");
+    list.innerHTML = "";
+
+    norm.task_action_probs.forEach((p, i) => {
+      const row = document.createElement("div");
+      row.className = "action-row";
+      const expP = norm.explorer_action_probs ? norm.explorer_action_probs[i] : null;
+      const cfP = cf ? cf.task_action_probs[i] : null;
+      row.innerHTML =
+        '<span>' + names[i] + '</span>' +
+        '<div class="action-bar-bg">' +
+          '<div class="action-bar-fill" style="width:' + (p * 100).toFixed(1) + '%"></div>' +
+          (expP !== null ? '<div class="action-bar-exp" style="width:' + (expP * 100).toFixed(1) + '%" title="Explorer: ' + (expP * 100).toFixed(1) + '%"></div>' : '') +
+          (cfP !== null ? '<div class="action-bar-cf" style="left:calc(' + (cfP * 100).toFixed(1) + '% - 1.5px)" title="Counterfactual: ' + (cfP * 100).toFixed(1) + '%"></div>' : '') +
+        '</div>' +
+        '<span style="text-align:right;">' + (p * 100).toFixed(1) + '%</span>';
+      list.appendChild(row);
+    });
+
+    $("action-stats").innerHTML =
+      '<span>Task H(π): <b>' + fmtNum(norm.task_action_entropy, 3) + '</b></span>' +
+      (norm.explorer_action_entropy !== null && norm.explorer_action_entropy !== undefined
+        ? '<span>Explorer H(π): <b style="color:#c4b5fd;">' + fmtNum(norm.explorer_action_entropy, 3) + '</b></span>'
+        : '') +
+      (cf ? '<span>CF H(π): <b style="color:#fda4af;">' + fmtNum(cf.task_action_entropy, 3) + '</b></span>' : '');
+  }
+
+  function renderLatent() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const norm = snap.normal;
+    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+    const lat = cf ? cf.latent : norm.latent;
+    const canvas = $("latent-canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (lat.type === "categorical") {
+      $("latent-title").textContent = "Discrete " + lat.categories + "×" + lat.classes + " Latent Code" + (cf ? " (Counterfactual)" : "");
+      $("latent-sub").textContent = "Posterior categorical probabilities (32 vars × 32 classes).";
+      const C = lat.categories, K = lat.classes;
+      const cellW = canvas.width / K;
+      const cellH = canvas.height / C;
+      for (let r = 0; r < C; r++) {
+        const row = lat.probs[r];
+        const arg = lat.argmax[r];
+        for (let c = 0; c < K; c++) {
+          const p = row[c];
+          const intensity = Math.min(1, Math.pow(p, 0.55));
+          const red = cf ? Math.round(24 + intensity * 220) : Math.round(10 + intensity * 46);
+          const green = cf ? Math.round(16 + intensity * 60) : Math.round(24 + intensity * 185);
+          const blue = cf ? Math.round(30 + intensity * 90) : Math.round(42 + intensity * 213);
+          ctx.fillStyle = "rgb(" + red + "," + green + "," + blue + ")";
+          ctx.fillRect(c * cellW, r * cellH, Math.ceil(cellW), Math.ceil(cellH));
+          if (c === arg) {
+            ctx.strokeStyle = cf ? "#fda4af" : "#e0f2fe";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(c * cellW + 0.5, r * cellH + 0.5, cellW - 1, cellH - 1);
+          }
+        }
+      }
+      $("latent-stats").innerHTML =
+        '<span>Posterior H(z): <b>' + fmtNum(lat.entropy, 2) + ' / ' + fmtNum(lat.max_entropy, 1) + ' nats</b></span>' +
+        '<span>GRU ‖h_t‖₂: <b>' + fmtNum(lat.deter_norm, 2) + '</b></span>' +
+        (cf ? '<span>Normal H(z): <b>' + fmtNum(norm.latent.entropy, 2) + ' nats</b></span>' : '');
+      $("latent-explainer").textContent =
+        "Each row is one of 32 categorical latent variables across 32 classes. Bright cells show posterior probability; outlined cells mark the deterministic argmax one-hot code.";
+    } else {
+      $("latent-title").textContent = "Gaussian " + lat.dim + "-d Latent State" + (cf ? " (Counterfactual)" : "");
+      $("latent-sub").textContent = "Posterior mean ± std per latent dimension.";
+      const D = lat.dim;
+      const barH = canvas.height / D;
+      const midX = canvas.width / 2;
+      const scale = canvas.width / 8.0;
+      ctx.fillStyle = "#1f2a3e";
+      ctx.fillRect(midX - 0.5, 0, 1, canvas.height);
+      for (let i = 0; i < D; i++) {
+        const m = lat.mean[i];
+        const s = lat.std[i];
+        const y = i * barH + 1;
+        const x1 = midX + (m - s) * scale;
+        const x2 = midX + (m + s) * scale;
+        ctx.fillStyle = cf ? "rgba(244,63,94,0.35)" : "rgba(56,189,248,0.32)";
+        ctx.fillRect(x1, y, Math.max(2, x2 - x1), Math.max(2, barH - 2));
+        ctx.fillStyle = cf ? "#f43f5e" : "#38bdf8";
+        ctx.fillRect(midX + m * scale - 1.5, y, 3, Math.max(2, barH - 2));
+      }
+      $("latent-stats").innerHTML =
+        '<span>Gaussian H(z): <b>' + fmtNum(lat.entropy, 2) + ' nats</b></span>' +
+        '<span>GRU ‖h_t‖₂: <b>' + fmtNum(lat.deter_norm, 2) + '</b></span>';
+      $("latent-explainer").textContent =
+        "Each horizontal row shows one diagonal Gaussian latent dimension: solid tick = posterior mean, shaded bar = ±1 std around the mean.";
+    }
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderCounterfactualBanner();
+    renderVisualPanels();
+    renderCritic();
+    renderActions();
+    renderLatent();
+  }
+
+  // ---------- PLAYBACK TIMERS ----------
+  function stopAutoPlay() {
+    if (state.playTimer !== null) {
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+    }
+    if ($("btn-live-play")) $("btn-live-play").textContent = "Play";
+    if ($("btn-replay-play")) $("btn-replay-play").textContent = "Play";
+  }
+
+  function toggleAutoPlay() {
+    if (state.playTimer !== null) {
+      stopAutoPlay();
+      return;
+    }
+    if (state.mode === "live") {
+      $("btn-live-play").textContent = "Pause";
+      state.playTimer = setInterval(() => {
+        if (!state.busy) {
+          const actStr = state.policy === "explorer" ? "explorer" : (state.policy === "stoch" ? "agent_stoch" : "agent_greedy");
+          liveStep(actStr);
+        }
+      }, 360);
+    } else {
+      $("btn-replay-play").textContent = "Pause";
+      state.playTimer = setInterval(() => {
+        const ep = currentReplayEpisode();
+        if (!ep || state.stepIndex >= ep.steps.length - 1) {
+          stopAutoPlay();
+          return;
+        }
+        loadReplayStep(state.epIndex, state.stepIndex + 1);
+      }, 280);
+    }
+  }
+
+  function toggleDreamAnim() {
+    if (state.dreamTimer !== null) {
+      clearInterval(state.dreamTimer);
+      state.dreamTimer = null;
+      $("btn-dream-play").textContent = "Animate Dream";
+      return;
+    }
+    $("btn-dream-play").textContent = "Stop Dream";
+    state.dreamTimer = setInterval(() => {
+      const snap = state.snapshot;
+      const dream = snap && snap.normal && snap.normal.dream;
+      if (!dream || !dream.steps.length) return;
+      state.dreamH = (state.dreamH % dream.steps.length) + 1;
+      const cfDream = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch.dream : null;
+      renderDreamPanel(dream, cfDream);
+    }, 240);
+  }
+
+  // ---------- EVENT WIRING ----------
+  $("cf-toggle-btn").addEventListener("click", () => {
+    if (state.mode === "live") {
+      liveToggleCounterfactual(!state.eraseGoal);
+    } else {
+      state.eraseGoal = !state.eraseGoal;
+      renderAll();
+    }
+  });
+
+  $("dream-slider").addEventListener("input", (e) => {
+    state.dreamH = Number(e.target.value);
+    const snap = state.snapshot;
+    if (snap) {
+      const cfDream = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch.dream : null;
+      renderDreamPanel(snap.normal.dream, cfDream);
+    }
+  });
+  $("btn-dream-play").addEventListener("click", toggleDreamAnim);
+
+  if (state.mode === "live") {
+    $("controls-live").style.display = "flex";
+    $("btn-reset").addEventListener("click", () => liveReset($("seed-input").value));
+    $("policy-select").addEventListener("change", (e) => {
+      state.policy = e.target.value;
+      liveLoadState();
+    });
+    $("btn-agent-step").addEventListener("click", () => {
+      const actStr = state.policy === "explorer" ? "explorer" : (state.policy === "stoch" ? "agent_stoch" : "agent_greedy");
+      liveStep(actStr);
+    });
+    $("btn-live-play").addEventListener("click", toggleAutoPlay);
+    document.querySelectorAll("#manual-actions button[data-act]").forEach((btn) => {
+      btn.addEventListener("click", () => liveStep(Number(btn.getAttribute("data-act"))));
+    });
+    liveLoadState();
+  } else {
+    $("controls-replay").style.display = "flex";
+    $("shortcuts-bar").innerHTML =
+      'Shortcuts: <span class="kbd">←</span>/<span class="kbd">→</span> Prev/Next step · ' +
+      '<span class="kbd">P</span> Play/Pause · <span class="kbd">G</span> Toggle Erase-Goal Counterfactual';
+    if (EMBEDDED && EMBEDDED.episodes && EMBEDDED.episodes.length) {
+      const sel = $("ep-select");
+      EMBEDDED.episodes.forEach((ep, idx) => {
+        const opt = document.createElement("option");
+        opt.value = String(idx);
+        const tag = ep.success ? "WIN" : (ep.ever_goal_visible ? "MISS (saw goal)" : "MISS (goal never visible)");
+        opt.textContent = "Seed " + ep.seed + " · " + tag + " · " + ep.length + " steps · R=" + fmtNum(ep.total_return, 3);
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", (e) => {
+        stopAutoPlay();
+        loadReplayStep(Number(e.target.value), 0);
+      });
+      $("btn-prev-step").addEventListener("click", () => loadReplayStep(state.epIndex, state.stepIndex - 1));
+      $("btn-next-step").addEventListener("click", () => loadReplayStep(state.epIndex, state.stepIndex + 1));
+      $("btn-replay-play").addEventListener("click", toggleAutoPlay);
+      $("step-scrubber").addEventListener("input", (e) => {
+        stopAutoPlay();
+        loadReplayStep(state.epIndex, Number(e.target.value));
+      });
+      $("btn-jump-goal").addEventListener("click", () => {
+        const ep = currentReplayEpisode();
+        if (!ep) return;
+        for (let offset = 1; offset <= ep.steps.length; offset++) {
+          const idx = (state.stepIndex + offset) % ep.steps.length;
+          if (ep.steps[idx].goal_visible) {
+            loadReplayStep(state.epIndex, idx);
+            return;
+          }
+        }
+      });
+      loadReplayStep(0, 0);
+    } else {
+      showError("No episodes found in standalone replay bundle.");
+    }
+  }
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")) {
+      return;
+    }
+    const key = e.key;
+    if (key === "g" || key === "G") {
+      e.preventDefault();
+      $("cf-toggle-btn").click();
+      return;
+    }
+    if (key === "p" || key === "P") {
+      e.preventDefault();
+      toggleAutoPlay();
+      return;
+    }
+    if (state.mode === "live") {
+      if (key === " ") {
+        e.preventDefault();
+        $("btn-agent-step").click();
+      } else if (key === "ArrowLeft" || key === "a" || key === "A") {
+        e.preventDefault();
+        liveStep(0);
+      } else if (key === "ArrowRight" || key === "d" || key === "D") {
+        e.preventDefault();
+        liveStep(1);
+      } else if (key === "ArrowUp" || key === "w" || key === "W") {
+        e.preventDefault();
+        liveStep(2);
+      } else if (key === "r" || key === "R") {
+        e.preventDefault();
+        liveReset($("seed-input").value);
+      }
+    } else {
+      if (key === "ArrowLeft") {
+        e.preventDefault();
+        loadReplayStep(state.epIndex, state.stepIndex - 1);
+      } else if (key === "ArrowRight") {
+        e.preventDefault();
+        loadReplayStep(state.epIndex, state.stepIndex + 1);
+      }
+    }
+  });
+})();
+</script>
+</body>
+</html>

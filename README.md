@@ -12,7 +12,7 @@ tags:
 
 # MiniDreamer
 
-MiniDreamer is a compact DreamerV2/V3 / PlaNet-style model-based reinforcement learning codebase for `MiniGrid-FourRooms-v0` (and `MiniGrid-Empty-8x8-v0`) from partial `64×64` egocentric RGB observations. It learns a recurrent latent world model (CNN encoder, **Discrete `32×32` Categorical RSSM** with straight-through one-hot + unimix + KL balancing or Gaussian RSSM, chroma-weighted decoder, reward and terminated-only done heads) and supports both **latent Discrete Actor-Critic** trained in 15-step imagination and **discrete CEM planning** in latent space.
+MiniDreamer is a compact Dreamer-style model-based reinforcement learning codebase for `MiniGrid-FourRooms-v0` (and `MiniGrid-Empty-8x8-v0`) from partial `64×64` egocentric RGB observations. It learns a recurrent latent world model using selected DreamerV2/V3 stabilization components (CNN encoder, **Discrete `32×32` Categorical RSSM** with straight-through one-hot + `1%` unimix + KL balancing or Gaussian RSSM, `RMSNorm + SiLU` MLPs, symlog two-hot 255-bin or scalar MSE critic, chroma-weighted decoder, scalar reward and terminated-only done heads) and supports both **latent Discrete Actor-Critic** trained in 15-step imagination (with optional decoupled Plan2Explore curiosity) and **discrete CEM planning** in latent space. It is not a full reimplementation of official DreamerV3—see the exact component breakdown in [docs/world_model_field_guide.md](docs/world_model_field_guide.md).
 
 The repository contains:
 
@@ -22,11 +22,13 @@ The repository contains:
 - Latent `DiscreteActor` (unimix categorical) + EMA `ValueCritic` trained via imagined $\lambda$-returns (`src/train_dreamer.py`), including **Plan2Explore latent disagreement curiosity** and **decoupled dual-actor exploration** (`task_actor_critic` + `explorer_actor_critic` with unprivileged handoff)
 - Discrete CEM planner with termination-aware return scoring and world-model diagnostic suite (`src/minidreamer/diagnostics.py`)
 - Offline world-model trainer with resume support (`src/train_world_model_offline.py`) for controlled ablations on frozen replays
+- Interactive **Dream Inspector** (`src/inspect_dream.py`, `src/minidreamer/inspector/`): live local web dashboard and standalone zero-dependency HTML replay exporter with 15-step dreams, 255-bin two-hot critic visualization, `32×32` latent heatmap, and real-time `G := R` "Erase Green Goal" counterfactuals
+- Honest **World-Model Field Guide** ([docs/world_model_field_guide.md](docs/world_model_field_guide.md)) documenting the 5 failure modes, negative results, and exact MiniDreamer vs. official DreamerV3 comparison
 - Hardened RunPod GPU remote launcher (`src/minidreamer/remote/runpod.py`) with **multi-seed / multi-job GPU packing** (`--seeds`, `--job`), plus PPO baseline (`src/minidreamer/baselines/train_ppo.py`)
 
 ## Headline Results (`MiniGrid-FourRooms-v0`, Full-7 Actions)
 
-Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed rejection), **Exp 5B-1 Discrete `32×32` Categorical RSSM 3-seed breakthrough**, **Exp 5B-2 DreamerV3 stabilization**, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md).
+Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Empty-8x8` verification (`80.0%`), Exp 4 wireheading diagnosis, Exp 4b 3-seed confirmation, `$0.00` `V_task`-gating diagnostics (including 3-seed rejection), **Exp 5B-1 Discrete `32×32` Categorical RSSM 3-seed breakthrough**, **Exp 5B-2 (RMSNorm + SiLU + Two-Hot Critic) stabilization**, and 3× GPU-packed RunPod benchmarks are documented in [results.md](results.md). For an accessible, jargon-light walkthrough of how world models break (and an exact MiniDreamer vs. official DreamerV3 table), read the **[World-Model Field Guide](docs/world_model_field_guide.md)**.
 
 | Method | Training Env Steps | Eval Split (`N`, Seeds) | Win Rate | Mean Return | Notes |
 |:---|---:|:---|---:|---:|:---|
@@ -51,7 +53,7 @@ Full diagnosis, offline ablations (`Exp 1 → Exp 3`), offline Actor-Critic, `Em
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
 
-![Exp 5B-2 DreamerV3 Stabilization](plots/dreamer_exp5b2_dreamerv3.png)
+![Exp 5B-2 Stabilization (RMSNorm + SiLU + Two-Hot Critic)](plots/dreamer_exp5b2_dreamerv3.png)
 
 ![Exp 5B-1 Discrete 32×32 Categorical RSSM Breakthrough](plots/dreamer_exp5b1_discrete_rssm.png)
 
@@ -71,7 +73,7 @@ src/         # CLI entrypoints and minidreamer package (src/minidreamer/)
 tests/       # Unit, integration, and security-hardening test suite
 ```
 
-Core code lives under `src/minidreamer/`, with main CLI entrypoints at `src/train_dreamer.py`, `src/train_world_model_offline.py`, `src/train_world_model.py`, and `src/evaluate.py`.
+Core code lives under `src/minidreamer/`, with main CLI entrypoints at `src/inspect_dream.py`, `src/train_dreamer.py`, `src/train_world_model_offline.py`, `src/train_world_model.py`, and `src/evaluate.py`.
 
 ## Setup
 
@@ -84,6 +86,27 @@ pip install -e ".[dev]"
 ```
 
 ## Main Commands
+
+### Interactive Dream Inspector & Field Guide
+
+Inspect any MiniDreamer checkpoint interactively in a local browser (`127.0.0.1:8765`, zero external CDN dependencies) or export a standalone self-contained `.html` replay:
+
+```bash
+# Live local web server (arrow keys / WASD / Space / G for Erase-Goal counterfactual)
+PYTHONPATH=src python3.11 src/inspect_dream.py \
+  --checkpoint path/to/dreamer_best.pt \
+  --seed 100 \
+  --port 8765
+
+# Export standalone zero-dependency HTML replay (no Python/PyTorch needed to view)
+PYTHONPATH=src python3.11 src/inspect_dream.py \
+  --checkpoint path/to/dreamer_best.pt \
+  --export-html dream_inspector_demo.html \
+  --seeds 100,101,102 \
+  --max-steps 100
+```
+
+Read the companion field guide: **[How World Models Actually Break (and How We Fixed Ours): The MiniDreamer Field Guide](docs/world_model_field_guide.md)**.
 
 ### Online MiniDreamer (World Model + Latent Actor-Critic)
 
