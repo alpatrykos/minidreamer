@@ -1,6 +1,8 @@
 # Experimental Results
 
-> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3` or `Empty-8x8`. Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and unseen held-out `N=200` (`seeds 100..299`, `N=600` pooled across 3 seeds). Multi-seed confirmation covers **`3` seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1** and **Exp 4b** (exact 3-vs-3 paired comparison) and **`2` seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). The original frozen reference run remains untouched under `artifacts/world_model/`.
+> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3` or `Empty-8x8`. Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and unseen held-out `N=200` (`seeds 100..299`, `N=600` pooled episodes across 3 training seeds). Multi-seed confirmation covers **`3` training seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1**, and **Exp 4b**, and **`2` training seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). Primary comparisons use **per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds**; within-checkpoint episode-level paired McNemar tests in detailed tables evaluate fixed checkpoints across `N=600` episodes and do **not** establish across-seed statistical significance over `n=3` training seeds. Raw per-seed held-out metrics are committed in [results/heldout_summary.json](results/heldout_summary.json), and trained checkpoints are published at `https://huggingface.co/PatrykT/minidreamer`. The original frozen reference run remains untouched under `artifacts/world_model/`.
+>
+> **Scope & Baseline Caveats:** PPO (`14.0%`) is a single untuned, memoryless `100k` baseline on a partially observable task. FourRooms-specific world-model settings (`recon_chroma_weight=50`, `beta_recon=100`, `done_pos_weight=20`, `positive_sequence_fraction=0.25`, `binary_reward_target=true`, and restricted-action bootstrap fallback) were carried forward from `Exp 2/3` and have not yet been re-ablated on `Exp 5B-2` or tested on a second environment.
 
 ---
 
@@ -8,30 +10,30 @@
 
 ### 1A. Multi-Seed Unseen Held-Out Evaluation (`N=200`, `seeds 100..299`, Standalone `task_actor_critic`)
 
-*(Values report `mean ± sample std (ddof=1)` across training seeds; all checkpoints evaluated identically on CPU with `weights_only=True` and deterministic RSSM posterior `sample=False`. Exact 3-vs-3 pooled `N=600` two-sided McNemar tests compare Exp 5B-2 against Exp 5B-1 and Exp 5B-1 against Exp 4b, as labeled.)*
+*(Values report per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds; all checkpoints evaluated identically on CPU with `weights_only=True` and deterministic RSSM posterior `sample=False`. See Sections 6, 8, and 9 for detailed tables including within-checkpoint episode-level paired McNemar checks across fixed checkpoints, which are not across-seed significance tests.)*
 
-| Method (`100k` Online MiniDreamer) | Training Seeds | Held-Out `N=200` Win Rate | Held-Out Mean Return | `goal_visible` | `succ \| goal_visible` | Notes |
-|:---|---:|---:|---:|---:|---:|:---|
-| **Exp 5B-2 DreamerV3 — `latest` / `best` Greedy** | **`3` (`0, 1, 2`)** | **`70.00% ± 1.32%`** | **`0.4944 ± 0.0136`** | **`73.3%`** | **`95.5%`** | Latest: `+6.67 pp` vs 5B-1, `p=0.00569`; best: `p=0.0951` |
-| **Exp 5B-2 DreamerV3 — `latest` / `best` Stoch** | **`3` (`0, 1, 2`)** | **`74.00% ± 2.29%`** | **`0.5023 ± 0.0149`** | **`77.8%`** | **`95.1%`** | Latest: `+7.83 pp` vs 5B-1, `p=0.000678`; best: `p=0.00164` |
-| **Exp 5B-1 Discrete `32×32` — `latest` Greedy** | **`3` (`0, 1, 2`)** | **`63.33% ± 14.15%`** | **`0.4732 ± 0.0666`** | **`68.7%`** | **`92.0%`** | **`+16.17 pp` vs 4b (`p=1.05e-11`, `N=600`)**; `seed 0 = 79.0%` |
-| **Exp 5B-1 Discrete `32×32` — `latest` Stoch** | **`3` (`0, 1, 2`)** | **`66.17% ± 12.09%`** | **`0.4686 ± 0.0511`** | **`70.7%`** | **`93.5%`** | **`+17.67 pp` vs 4b (`p=5.13e-14`, `N=600`)** |
-| **Exp 5B-1 Discrete `32×32` — `best` Greedy** | **`3` (`0, 1, 2`)** | **`65.83% ± 11.41%`** | **`0.4789 ± 0.0590`** | **`73.2%`** | **`89.8%`** | **`+14.33 pp` vs 4b (`p=2.19e-10`, `N=600`)**; `seed 0 = 79.0%` |
-| **Exp 5B-1 Discrete `32×32` — `best` Stoch** | **`3` (`0, 1, 2`)** | **`66.67% ± 11.41%`** | **`0.4654 ± 0.0563`** | **`73.3%`** | **`90.7%`** | **`+19.83 pp` vs 4b (`p=8.57e-19`, `N=600`)** |
-| Exp 4b Decoupled (Gaussian 32-d) — `latest` Greedy | `3` (`0, 1, 2`) | `47.17% ± 9.00%` | `0.3508 ± 0.0606` | `62.3%` | `75.5%` | `+11.42 pp` vs Base (`+12.0` s0 / `+15.0` s1) |
-| Exp 4b Decoupled (Gaussian 32-d) — `latest` Stoch | `3` (`0, 1, 2`) | `48.50% ± 11.43%` | `0.3415 ± 0.0718` | `63.7%` | `75.5%` | `+11.50 pp` vs Base (`+9.5` s0 / `+18.0` s1) |
-| Exp 4b Decoupled (Gaussian 32-d) — `best` Greedy | `3` (`0, 1, 2`) | `51.50% ± 10.83%` | `0.3729 ± 0.0611` | `65.3%` | `78.3%` | `+4.50 pp` vs Base; `exp4b_seed1 = 64.0%` |
-| Exp 4b Decoupled (Gaussian 32-d) — `best` Stoch | `3` (`0, 1, 2`) | `46.83% ± 8.43%` | `0.3286 ± 0.0460` | `64.8%` | `71.9%` | `+4.33 pp` vs Base |
-| Dreamer Baseline — `latest` Greedy | `2` (`0, 1`)* | `35.75% ± 9.55%` | `0.2712 ± 0.0698` | `52.0%` | `68.2%` | Per-seed: `29.0%`, `42.5%` |
-| Dreamer Baseline — `latest` Stoch | `2` (`0, 1`)* | `37.00% ± 9.19%` | `0.2688 ± 0.0646` | `56.5%` | `65.0%` | Per-seed: `30.5%`, `43.5%` |
-| Dreamer Baseline — `best` Greedy | `2` (`0, 1`)* | `47.00% ± 14.85%` | `0.3249 ± 0.0870` | `62.8%` | `74.0%` | Per-seed: `36.5%`, `57.5%` |
-| *Exp 4b `V_task`-Gated `latest` Greedy (Diagnostic)* | *`1` (`seed=0` only)* | *`55.5%` (`111/200`)* | *`0.3952`* | *`72.5%`* | *`76.6%`* | *`+14.5 pp` vs `41.0%` standalone (`p=0.0001`); **rejected across 3 seeds** (Section 7A)* |
+| Method (`100k` Online MiniDreamer) | Training Seeds | Per-Seed Win Rate (`s0 / s1 / s2`) | Held-Out `N=200` Mean ± SD | Held-Out Mean Return | `goal_visible` | `succ \| goal_visible` | Notes |
+|:---|---:|:---|---:|---:|---:|---:|:---|
+| **Exp 5B-2 (RMSNorm + SiLU + Two-Hot) — `latest` / `best` Greedy** | **`3` (`0, 1, 2`)** | **`69.0 / 71.5 / 69.5%`** | **`70.00% ± 1.32%`** | **`0.4944 ± 0.0136`** | **`73.3%`** | **`95.5%`** | `+6.67 pp` vs 5B-1 `latest`; `10.7×` tighter SD; `3/3 best == latest` |
+| **Exp 5B-2 (RMSNorm + SiLU + Two-Hot) — `latest` / `best` Stoch** | **`3` (`0, 1, 2`)** | **`74.5 / 76.0 / 71.5%`** | **`74.00% ± 2.29%`** | **`0.5023 ± 0.0149`** | **`77.8%`** | **`95.1%`** | `+7.83 pp` vs 5B-1 `latest`; `3/3 best == latest` |
+| **Exp 5B-1 Discrete `32×32` — `latest` Greedy** | **`3` (`0, 1, 2`)** | `79.0 / 51.5 / 59.5%` | `63.33% ± 14.15%` | `0.4732 ± 0.0666` | `68.7%` | `92.0%` | `+16.17 pp` vs 4b (`2.53×` params: `15.51M` vs `6.12M`; wide SD) |
+| **Exp 5B-1 Discrete `32×32` — `latest` Stoch** | **`3` (`0, 1, 2`)** | `79.0 / 55.0 / 64.5%` | `66.17% ± 12.09%` | `0.4686 ± 0.0511` | `70.7%` | `93.5%` | `+17.67 pp` vs 4b (`2.53×` params; no capacity-matched Gaussian control) |
+| **Exp 5B-1 Discrete `32×32` — `best` Greedy** | **`3` (`0, 1, 2`)** | `79.0 / 59.0 / 59.5%` | `65.83% ± 11.41%` | `0.4789 ± 0.0590` | `73.2%` | `89.8%` | `+14.33 pp` vs 4b |
+| **Exp 5B-1 Discrete `32×32` — `best` Stoch** | **`3` (`0, 1, 2`)** | `79.0 / 56.5 / 64.5%` | `66.67% ± 11.41%` | `0.4654 ± 0.0563` | `73.3%` | `90.7%` | `+19.83 pp` vs 4b |
+| Exp 4b Decoupled (Gaussian 32-d) — `latest` Greedy | `3` (`0, 1, 2`) | `41.0 / 57.5 / 43.0%` | `47.17% ± 9.00%` | `0.3508 ± 0.0606` | `62.3%` | `75.5%` | `+11.42 pp` vs Base (`+12.0` s0 / `+15.0` s1) |
+| Exp 4b Decoupled (Gaussian 32-d) — `latest` Stoch | `3` (`0, 1, 2`) | `40.0 / 61.5 / 44.0%` | `48.50% ± 11.43%` | `0.3415 ± 0.0718` | `63.7%` | `75.5%` | `+11.50 pp` vs Base (`+9.5` s0 / `+18.0` s1) |
+| Exp 4b Decoupled (Gaussian 32-d) — `best` Greedy | `3` (`0, 1, 2`) | `45.0 / 64.0 / 45.5%` | `51.50% ± 10.83%` | `0.3729 ± 0.0611` | `65.3%` | `78.3%` | `+4.50 pp` vs Base (`n=3` vs `n=2`) |
+| Exp 4b Decoupled (Gaussian 32-d) — `best` Stoch | `3` (`0, 1, 2`) | `43.0 / 56.5 / 41.0%` | `46.83% ± 8.43%` | `0.3286 ± 0.0460` | `64.8%` | `71.9%` | `+4.33 pp` vs Base (`n=3` vs `n=2`) |
+| Dreamer Baseline — `latest` Greedy | `2` (`0, 1`)* | `29.0 / 42.5%` | `35.75% ± 9.55%` | `0.2712 ± 0.0698` | `52.0%` | `68.2%` | `seed 2` pending |
+| Dreamer Baseline — `latest` Stoch | `2` (`0, 1`)* | `30.5 / 43.5%` | `37.00% ± 9.19%` | `0.2688 ± 0.0646` | `56.5%` | `65.0%` | `seed 2` pending |
+| Dreamer Baseline — `best` Greedy | `2` (`0, 1`)* | `36.5 / 57.5%` | `47.00% ± 14.85%` | `0.3249 ± 0.0870` | `62.8%` | `74.0%` | `seed 2` pending |
+| *Exp 4b `V_task`-Gated `latest` Greedy (Diagnostic)* | *`1` (`seed=0` only)* | *`55.5%` (`111/200`)* | *`55.5%`* | *`0.3952`* | *`72.5%`* | *`76.6%`* | *`+14.5 pp` on `seed=0` only; **rejected across 3 seeds** (Section 7A)* |
 
-*\*`baseline_seed2` is pending for a 3-seed Baseline comparison; Exp 5B-1 vs. Exp 4b is an exact 3-vs-3 paired comparison across identical seeds `0, 1, 2` (`N=600` pooled). See Sections 6, 8, and 9 for per-seed breakdowns.*
+*\*`baseline_seed2` is pending for a 3-seed Baseline comparison. See Sections 6, 8, and 9 for full per-seed breakdowns.*
 
-- **Exp 5B-2 Stabilization:** **70.0% ± 1.3% greedy / 74.0% ± 2.3% stoch**, **10.7× tighter greedy cross-seed SD**, and **3/3 best == latest at 100k**. All six pre-registered criteria pass; see Section 9 for paired tests and evidence limits.
-- **Exp 5B-1 Breakthrough (Discrete `32×32` Categorical RSSM):** Swapping only the 32-d diagonal Gaussian latent for DreamerV2/V3 `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing jumped unseen held-out `N=200` (`N=600` pooled) success to **`63.3% ± 14.1%`** (`latest` greedy, **`+16.2 pp`** vs Exp 4b, `p=1.05e-11`), **`66.2% ± 12.1%`** (`latest` stoch, **`+17.7 pp`**, `p=5.13e-14`), **`65.8% ± 11.4%`** (`best` greedy, **`+14.3 pp`**, `p=2.19e-10`), and **`66.7% ± 11.4%`** (`best` stoch, **`+19.8 pp`**, `p=8.57e-19`)—with **`seed 0` peaking at `79.0%` (`158/200`)** and all 3 seeds reaching near-ceiling **`92.0%–93.5%` `succ | goal_visible`** (**`2.76×`** lower pixel recon MSE) at **`$1.63` total (`$0.54/run`)**. Honest caveat: cross-seed std widened (`±14.1%` latest greedy) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), directly motivating **Exp 5B-2** (Section 9).
-- **Prior Progression:** Decoupled Dual-Actor Plan2Explore (**Exp 4b**, 3 seeds) had previously lifted held-out `latest` performance by **`+11.4 pp` greedy / `+11.5 pp` stoch** over 100k Dreamer Baseline (`35.8%` / `37.0%`), which in turn outperformed 100k PPO (`14%`) and Frozen Baseline (`4%`). On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20–27× faster** per episode than CEM (`432–584 ms/ep` vs. `11,850 ms/ep`), and **`~102–122 ms/ep`** on RTX 4090 CUDA.
+- **Exp 5B-2 Stabilization (`n=3` seeds):** **70.0% ± 1.3% greedy** (`69.0 / 71.5 / 69.5%`) and **74.0% ± 2.3% stoch** (`74.5 / 76.0 / 71.5%`), with **10.7× tighter greedy cross-seed SD** (`±14.15% → ±1.32%`) and **3/3 `best == latest` at 100k**. All six target criteria were met (note: criteria were defined for the run plan, not committed in git prior to execution); see Section 9 for evidence limits.
+- **Exp 5B-1 (Discrete `32×32` Categorical RSSM, `n=3` seeds):** Replacing the 32-d diagonal Gaussian latent with `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing lifted unseen held-out `N=200` mean success from `47.2% ± 9.0%` to **`63.3% ± 14.1%`** (`latest` greedy: `79.0 / 51.5 / 59.5%`, `+16.2 pp`) and from `48.5% ± 11.4%` to **`66.2% ± 12.1%`** (`latest` stoch: `79.0 / 55.0 / 64.5%`, `+17.7 pp`), reaching `92.0%–93.5%` `succ | goal_visible` and `2.76×` lower pixel recon MSE at `$1.63` total (`$0.54/run`). Honest caveats: swapping `32-d` Gaussian for `1,024-d` categorical increased parameter count **`2.53×`** (`6.12M → 15.51M`, with no capacity-matched Gaussian control yet), and cross-seed SD widened (`±14.15%`) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), directly motivating **Exp 5B-2** (Section 9).
+- **Prior Progression:** Decoupled Dual-Actor Plan2Explore (**Exp 4b**, `n=3` seeds: `41.0 / 57.5 / 43.0%` latest greedy) lifted held-out `latest` performance by **`+11.4 pp` greedy / `+11.5 pp` stoch** over `100k` Dreamer Baseline (`n=2` seeds: `29.0 / 42.5%`), which outperformed an untuned memoryless `100k` PPO baseline (`14%`) and Frozen Baseline (`4%`). On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20–27× faster** per episode than CEM (`432–584 ms/ep` vs. `11,850 ms/ep`), and **`~102–122 ms/ep`** on RTX 4090 CUDA.
 
 ### 1B. Standard Progression (`seed=0`, `N=100` `seeds 0..99` unless noted)
 
@@ -47,7 +49,7 @@
 | Exp 4b Decoupled Plan2Explore `100k` Latest (`seed=0`, Stoch / Greedy) | `100,017` | `N=100` (`0..99`) | `41.0%` / `35.0%` | `0.288` / `0.271` | `55.0%` / `53.0%` | `74.5%` / `66.0%` | — |
 | *Exp 4b Decoupled `90.4k` Best (`seed=0`, Greedy / Stoch)* | *`90,379`* | *`N=100` (`0..99`)* | *`43.0%` / `40.0%`* | *`0.324` / `0.301`* | *`58.0%` / `58.0%`* | *`74.1%` / `69.0%`* | — |
 | **Exp 5B-1 Discrete `32×32` `100k` Latest (`seed=0`, Stoch / Greedy)** | **`100,061`** | **`N=100` (`0..99`)** | **`76.0%` / `74.0%`** | **`0.485` / `0.515`** | **`82.0%` / `84.0%`** | **`92.7%` / `88.1%`** | **`122.4` / `106.4`** *(CUDA)* |
-| **Exp 5B-2 DreamerV3 `100k` Latest = Best (`seed=0`, Stoch / Greedy)** | **`100,037`** | **`N=100` (`0..99`)** | **`70.0%` / `68.0%`** | **`0.471` / `0.479`** | **`79.0%` / `77.0%`** | **`88.6%` / `88.3%`** | — |
+| **Exp 5B-2 (RMSNorm + SiLU + Two-Hot) `100k` Latest = Best (`seed=0`, Stoch / Greedy)** | **`100,037`** | **`N=100` (`0..99`)** | **`70.0%` / `68.0%`** | **`0.471` / `0.479`** | **`79.0%` / `77.0%`** | **`88.6%` / `88.3%`** | — |
 
 ![MiniGrid-FourRooms-v0 Method Comparison](plots/dreamer_method_comparison.png)
 
@@ -262,31 +264,32 @@ To test whether removing raw critic-scale drift yields a general Exp 4b test-tim
 
 ---
 
-## 8. Exp 5B-1: DreamerV2/V3 Discrete `32×32` Categorical RSSM (`100k` RTX 4090, 3-Seed Breakthrough)
+## 8. Exp 5B-1: Discrete `32×32` Categorical RSSM (`100k` RTX 4090, 3-Seed Evaluation)
 
-Config: `configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml` (single-variable controlled extension of `fourrooms_dreamer_exp4b_decoupled.yaml`).
+Config: `configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml` (extends `fourrooms_dreamer_exp4b_decoupled.yaml` by swapping the latent parameterization; note capacity confound below).
 
-- **Controlled Single-Variable Architectural Delta vs. Exp 4b:**
-  - Replaced the 32-d diagonal Gaussian latent with a **DreamerV2/V3 Discrete `32×32` Categorical RSSM** (`stoch_type: categorical`, `32` categoricals × `32` classes = `1,024`-dim flattened one-hot state).
+- **Architectural Delta vs. Exp 4b (and Capacity Confound):**
+  - Replaced the 32-d diagonal Gaussian latent with a **Discrete `32×32` Categorical RSSM** (`stoch_type: categorical`, `32` categoricals × `32` classes = `1,024`-dim flattened one-hot state).
   - Straight-through one-hot sampling during training (`z = one_hot + probs - probs.detach()`) and deterministic hard-argmax one-hot at evaluation (`sample=False`), with `unimix_ratio: 0.01` (`1%` uniform mixture floor).
   - Canonical single-pass KL balancing (`kl_balance: 0.8` = `0.8 · KL(sg(post) || prior) + 0.2 · KL(post || sg(prior))`, `free_nats: 1.0`, `beta_kl: 1.0`).
-  - All other hyperparameters (decoupled dual-actor Plan2Explore, `40%` `[20, 50]` handoff, chroma-weighted decoder, `horizon=15`, `discount=0.99`, `lambda=0.95`, `100k` env steps, seeds `0, 1, 2`) remained **100% identical** to Exp 4b.
+  - All other hyperparameters (decoupled dual-actor Plan2Explore, `40%` `[20, 50]` handoff, chroma-weighted decoder, `horizon=15`, `discount=0.99`, `lambda=0.95`, `100k` env steps, seeds `0, 1, 2`) remained identical to Exp 4b.
+  - **Capacity confound:** Expanding the stochastic latent from `32` dims to `1,024` dims increased total parameters **`2.53×`** (`6.12M → 15.51M`). No capacity-matched Gaussian control has been run yet, so Exp 5B-1's gain combines discrete latent structure and higher parameter capacity.
 - **Scale, Throughput & Cost Efficiency:**
   - Total parameters/seed grew **`2.53×`** from Exp 4b's **`6.12M`** (`4.53M` WM + `0.42M` Task AC + `0.42M` Explorer AC + `0.75M` Ensemble) to **`15.51M`** (`9.85M` WM + `1.18M` Task AC + `1.18M` Explorer AC + `3.29M` Ensemble) due to the `1,024`-dim discrete stochastic state.
   - All 3 seeds (`0, 1, 2`) ran concurrently on **one** RTX 4090 SECURE pod (`$0.89/hr`, `109.9 min` pod lifetime = `98.8 min` upload+training + `10.4 min` sync; `active_pods == 0` verified post-run) at **`3.993 ups`** (**`92.4%`** of Exp 4b's `4.32 ups` concurrent pack) for **`$1.63` total (`$0.54 / 100k run`)**.
 
 ### 8A. Exact 3-vs-3 Held-Out `N=200` (`N=600` Pooled, `seeds 100..299`, Standalone `task_actor_critic`)
 
-*(Evaluated identically via read-only CPU harness with `weights_only=True`, `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, `max_steps=100`, Full-7 actions. Aggregate values report `mean ± sample std (ddof=1)`; population std `ddof=0` in parentheses.)*
+*(Evaluated identically via read-only CPU harness with `weights_only=True`, `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, `max_steps=100`, Full-7 actions. Aggregate values report `mean ± sample SD (ddof=1)` across `n=3` training seeds; population SD `ddof=0` in parentheses. Within-checkpoint McNemar `p`-values test paired episode outcomes across fixed checkpoints [`N=600`], not across-seed statistical significance over `n=3` training seeds.)*
 
-| Checkpoint / Mode | **Exp 5B-1** (`3 seeds: 0, 1, 2`) | **Exp 4b** (`3 seeds: 0, 1, 2`) | **Delta (`5B-1 − 4b`)** | Matched-Seed Deltas (`s0 / s1 / s2`) | Pooled `N=600` McNemar (`n10 / n01`, exact `p`) | Mean Return (`5B-1` vs `4b`) | `gvis` / `succ\|gvis` (`5B-1` vs `4b`) |
+| Checkpoint / Mode | **Exp 5B-1** (`3 seeds: 0, 1, 2`) | **Exp 4b** (`3 seeds: 0, 1, 2`) | **Delta (`5B-1 − 4b`)** | Matched-Seed Deltas (`s0 / s1 / s2`) | Within-Ckpt Episode McNemar (`N=600`, `n10 / n01`, `p`) | Mean Return (`5B-1` vs `4b`) | `gvis` / `succ\|gvis` (`5B-1` vs `4b`) |
 |:---|---:|---:|---:|:---|:---|---:|:---|
-| **`latest` / `greedy`** | **`63.33% ± 14.15%`** (`±11.55%`)<br>*(79.0 / 51.5 / 59.5)* | `47.17% ± 9.00%` (`±7.35%`)<br>*(41.0 / 57.5 / 43.0)* | **`+16.17 pp`** | `+38.0` / `-6.0` / `+16.5` | `152 / 55`, **`p = 1.05e-11`** | **`0.4732`** vs `0.3508` (`+0.122`) | **`68.7%` / `92.0%`** vs `62.3%` / `75.5%` |
-| **`latest` / `stoch`** | **`66.17% ± 12.09%`** (`±9.87%`)<br>*(79.0 / 55.0 / 64.5)* | `48.50% ± 11.43%` (`±9.34%`)<br>*(40.0 / 61.5 / 44.0)* | **`+17.67 pp`** | `+39.0` / `-6.5` / `+20.5` | `155 / 49`, **`p = 5.13e-14`** | **`0.4686`** vs `0.3415` (`+0.127`) | **`70.7%` / `93.5%`** vs `63.7%` / `75.5%` |
-| **`best` / `greedy`** | **`65.83% ± 11.41%`** (`±9.31%`)<br>*(79.0 / 59.0 / 59.5)* | `51.50% ± 10.83%` (`±8.84%`)<br>*(45.0 / 64.0 / 45.5)* | **`+14.33 pp`** | `+34.0` / `-5.0` / `+14.0` | `136 / 50`, **`p = 2.19e-10`** | **`0.4789`** vs `0.3729` (`+0.106`) | **`73.2%` / `89.8%`** vs `65.3%` / `78.3%` |
-| **`best` / `stoch`** | **`66.67% ± 11.41%`** (`±9.31%`)<br>*(79.0 / 56.5 / 64.5)* | `46.83% ± 8.43%` (`±6.88%`)<br>*(43.0 / 56.5 / 41.0)* | **`+19.83 pp`** | `+36.0` / `+0.0` / `+23.5` | `155 / 36`, **`p = 8.57e-19`** | **`0.4654`** vs `0.3286` (`+0.137`) | **`73.3%` / `90.7%`** vs `64.8%` / `71.9%` |
+| **`latest` / `greedy`** | **`63.33% ± 14.15%`** (`±11.55%`)<br>*(79.0 / 51.5 / 59.5)* | `47.17% ± 9.00%` (`±7.35%`)<br>*(41.0 / 57.5 / 43.0)* | **`+16.17 pp`** | `+38.0` / `-6.0` / `+16.5` | `152 / 55`, `p = 1.05e-11` | **`0.4732`** vs `0.3508` (`+0.122`) | **`68.7%` / `92.0%`** vs `62.3%` / `75.5%` |
+| **`latest` / `stoch`** | **`66.17% ± 12.09%`** (`±9.87%`)<br>*(79.0 / 55.0 / 64.5)* | `48.50% ± 11.43%` (`±9.34%`)<br>*(40.0 / 61.5 / 44.0)* | **`+17.67 pp`** | `+39.0` / `-6.5` / `+20.5` | `155 / 49`, `p = 5.13e-14` | **`0.4686`** vs `0.3415` (`+0.127`) | **`70.7%` / `93.5%`** vs `63.7%` / `75.5%` |
+| **`best` / `greedy`** | **`65.83% ± 11.41%`** (`±9.31%`)<br>*(79.0 / 59.0 / 59.5)* | `51.50% ± 10.83%` (`±8.84%`)<br>*(45.0 / 64.0 / 45.5)* | **`+14.33 pp`** | `+34.0` / `-5.0` / `+14.0` | `136 / 50`, `p = 2.19e-10` | **`0.4789`** vs `0.3729` (`+0.106`) | **`73.2%` / `89.8%`** vs `65.3%` / `78.3%` |
+| **`best` / `stoch`** | **`66.67% ± 11.41%`** (`±9.31%`)<br>*(79.0 / 56.5 / 64.5)* | `46.83% ± 8.43%` (`±6.88%`)<br>*(43.0 / 56.5 / 41.0)* | **`+19.83 pp`** | `+36.0` / `+0.0` / `+23.5` | `155 / 36`, `p = 8.57e-19` | **`0.4654`** vs `0.3286` (`+0.137`) | **`73.3%` / `90.7%`** vs `64.8%` / `71.9%` |
 
-- **Pre-Registered Acceptance Verdict (STRONG PASS):** Exp 5B-1 cleared both pre-registered acceptance bars (`latest greedy > 52.2%` / `>= +5 pp` and `best greedy > 55%`) by **more than `+10 pp`**, with pooled `N=600` exact McNemar `p <= 2.19e-10` on all 4 metrics. Pooled `gvis` gains vs. Exp 4b are also statistically significant across all 4 metrics (`+6.33 pp` `p=0.0059` `latest/greedy`; `+7.00 pp` `p=0.0014` `latest/stoch`; `+7.83 pp` `p=0.00026` `best/greedy`; `+8.50 pp` `p=0.00012` `best/stoch`).
+- **Target Criteria Outcome (PASS, with variance & capacity caveats):** Exp 5B-1 exceeded both run-plan target bars (`latest greedy > 52.2%` / `>= +5 pp` and `best greedy > 55%`; note these target bars were not committed in git prior to the run) on the 3-seed mean, improving strongly on seeds `0` and `2` while `seed 1` slightly trailed `exp4b_seed1` (`51.5%` vs `57.5%` latest greedy). Within-checkpoint episode-level `gvis` deltas over the 600 paired episodes were `+6.33 pp` (`latest/greedy`), `+7.00 pp` (`latest/stoch`), `+7.83 pp` (`best/greedy`), and `+8.50 pp` (`best/stoch`).
 
 ### 8B. Per-Seed Final `N=100` (`seeds 0..99`), Replay & Discrete RSSM Health Diagnostics
 
@@ -298,7 +301,7 @@ Config: `configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml` (single-vari
 | **Exp 5B-1 Mean** | `0..2` | **`62.3%` / `60.0%`** | **`33.5%`** | `38.3%` / `40.3%` | **`0.000711`** | **`1.239`** | **`42.06` / `42.06`** | **`< 1.0` (3/3)** | **`71.8% ± 15.4%`** | **`0`** |
 | Exp 4b Mean *(ref)* | `0..2` | `47.0%` / `41.3%` | `29.7%` | `35.1%` / `34.1%` | `0.001961` | — *(`kl_loss 1.065`)* | — *(Gaussian)* | `< 1.0` (3/3) | `70.0% ± 3.6%` | `0` |
 
-- **Mechanistic Proof — Why Discrete Latents Dominated:**
+- **Diagnostic Observations — Why Discrete Latents Improved Visual Grounding:**
   1. **`2.76×` Sharper Visual World Model (`-63.8%` recon MSE):** Last-2k pixel reconstruction MSE dropped from `0.001961` (Exp 4b) to **`0.000711`**, while `wm_post_entropy` settled squarely in the healthy interior (**`40.8–43.1 nats`**, `~1.31 nats/categorical` vs. theoretical unimix bounds `[2.81, 110.90]` nats) and `wm_kl_raw` carried genuine dynamics information above the `1.0`-nat free-bits floor (**`1.16–1.30 nats`**, `wm_kl_dyn == wm_kl_rep = 1.46–1.62` final). Discrete categoricals avoid Gaussian mode-averaging blur on sharp gridworld walls, doorways, headings, and the green goal cell.
   2. **Near-Ceiling Goal Conversion (`92.0%–93.5%` `succ|gvis`):** Every Exp 5B-1 seed exceeded **`90%` `succ|gvis`** on both `latest greedy` (`94.0% / 90.4% / 91.5%`, mean **`92.0%`** vs Exp 4b `75.5%`, **`+16.5 pp`**) and `latest stoch` (`94.0% / 90.2% / 96.3%`, mean **`93.5%`**, **`+18.0 pp`**).
   3. **Zero Wireheading, Zero NaNs & Reduced Late Collapse:** `task_critic_V_mean` stayed strictly `< 1.0` across all **`60,250` logged updates** (`0` NaNs/Infs across `20,250 + 20,000 + 20,000` updates), and both `seed 0` (`79.0%` held-out) and `seed 2` (`59.5%` greedy / `64.5%` stoch) achieved their peak performance at the final `100k` checkpoint (`dreamer_best.pt == dreamer_latest.pt`).
@@ -307,11 +310,11 @@ Config: `configs/dreamer/fourrooms_dreamer_exp5_discrete_rssm.yaml` (single-vari
   - **Wider cross-seed variance (`±14.1%` sample std on `latest greedy`):** While `seed 0` surged to **`79.0%`** (`158/200`, backed by explorer `89.5%` `gvis`), `seed 1` peaked at `75.6k` (`59.0%` greedy, `70.5%` `gvis`) and drifted down in `gvis` to `57.0%` by `100k` (`51.5%` greedy, `-6.0 pp` vs `exp4b_seed1` `57.5%`, `p=0.182` n.s.) even as its conversion *rose* from `83.7% → 90.4%`. Standalone explorer `gvis` also spread widely (**`61.5%–89.5%`**, `±15.4%` std vs Exp 4b `±3.6%`), consistent with unnormalized `1,024`-dim categorical inputs driving noisier disagreement ensemble scales across seeds.
   - **Follow-up (Exp 5B-2, Section 9):** Tested RMSNorm + SiLU + the symlog two-hot critic with inherited KL settings; the earlier asymmetric-KL proposal was not part of this run.
 
-![Exp 5B-1 Discrete 32×32 Categorical RSSM Breakthrough](plots/dreamer_exp5b1_discrete_rssm.png)
+![Exp 5B-1 Discrete 32×32 Categorical RSSM Evaluation](plots/dreamer_exp5b1_discrete_rssm.png)
 
 ---
 
-## 9. Exp 5B-2: DreamerV3 Stabilization (RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic)
+## 9. Exp 5B-2: Stabilization (RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic)
 
 Config: [configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml](configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml) (extends `fourrooms_dreamer_exp5_discrete_rssm.yaml`).
 
@@ -321,7 +324,7 @@ Config: [configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml](configs/dreame
 
 ### 9A. Exact Held-Out Per-Seed and Aggregate Results
 
-Standalone task actor, unseen episode seeds `100..299`, **N=200 per training seed / N=600 pooled**. CPU evaluation used `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, Full-7 actions and `max_steps=100`. Values are mean ± sample SD (`ddof=1`; population SD in parentheses); exact two-sided McNemar tests pair outcomes within training seed and episode. Baseline has two training seeds (N=400), so its column is descriptive, not part of the paired N=600 test. Pooled episode p-values do not establish reliability over a wider training-seed population.
+Standalone task actor, unseen episode seeds `100..299`, **N=200 per training seed / N=600 pooled**. CPU evaluation used `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, Full-7 actions and `max_steps=100`. Values are mean ± sample SD (`ddof=1`; population SD in parentheses) over `n=3` training seeds. Exact two-sided McNemar `p`-values in the tables below are **within-checkpoint episode-level paired tests across fixed checkpoints (`N=600`)**, not across-seed significance tests over training seeds. Baseline has two training seeds (`N=400`), so its column is descriptive.
 
 | Run | Checkpoint (`env_steps`) | Mode | Success (`N=200`) | Mean Return | `goal_visible_rate` | `succ\|gvis` | Matched Delta vs Exp 5B-1 |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -352,7 +355,7 @@ Standalone task actor, unseen episode seeds `100..299`, **N=200 per training see
 
 *\*All 3 Exp 5B-2 seeds achieved `best == latest` at the exact final 100k step (`wm_upd=20000, ac_upd=19500, is_final=True`); for `exp5b2_seed2`, `latest` evaluates the recovered `is_final=True` `dreamer_best.pt` checkpoint (best/latest weight equality was directly verified on s0/s1; s2 equivalence is inferred from final metadata and zero intervening updates, see Section 9E).*
 
-| Checkpoint / Mode | **Exp 5B-2** (`3 seeds: 0,1,2`) | **Exp 5B-1** (`3 seeds: 0,1,2`) | Exp 4b (`3 seeds: 0,1,2`) | Baseline (`2 seeds: 0,1`) | **Delta (`5B-2 − 5B-1`)** | Matched-Seed Deltas (`s0 / s1 / s2`) | Pooled `N=600` McNemar (`n10 / n01`, exact `p`) | Mean Return (`5B-2` vs `5B-1`) | `gvis` / `succ\|gvis` (`5B-2` vs `5B-1`) |
+| Checkpoint / Mode | **Exp 5B-2** (`3 seeds: 0,1,2`) | **Exp 5B-1** (`3 seeds: 0,1,2`) | Exp 4b (`3 seeds: 0,1,2`) | Baseline (`2 seeds: 0,1`) | **Delta (`5B-2 − 5B-1`)** | Matched-Seed Deltas (`s0 / s1 / s2`) | Within-Ckpt Episode McNemar (`N=600`, `n10 / n01`, `p`) | Mean Return (`5B-2` vs `5B-1`) | `gvis` / `succ\|gvis` (`5B-2` vs `5B-1`) |
 |---|---|---|---|---|---:|---|---|---|---|
 | **`latest` / `greedy`** | **`70.00% ± 1.32%`** (`±1.08%`) | `63.33% ± 14.15%` (`±11.55%`) | `47.17% ± 9.00%` | `35.75% ± 9.55%` | **`+6.67 pp`** | `-10.0 / +20.0 / +10.0` | `120 / 80`, **`p = 0.00569`** | `0.4944` vs `0.4732` (`+0.021`) | **`73.3%` / `95.5%`** vs `68.7%` / `92.0%` |
 | **`latest` / `stoch`** | **`74.00% ± 2.29%`** (`±1.87%`) | `66.17% ± 12.09%` (`±9.87%`) | `48.50% ± 11.43%` | `37.00% ± 9.19%` | **`+7.83 pp`** | `-4.5 / +21.0 / +7.0` | `116 / 69`, **`p = 0.000678`** | `0.5023` vs `0.4686` (`+0.034`) | **`77.8%` / `95.1%`** vs `70.7%` / `93.5%` |
@@ -404,18 +407,20 @@ Last-2k pixel `recon_loss` averages **0.000515** over the complete s0/s1 logs: *
 
 Replay success averages **41.0%** (37.2 / 47.2 / 38.6% by seed), versus 33.5% in 5B-1; task-only / handoff means are 47.0% / 48.3%. Standard N=100 final success is 69.3% greedy / 72.7% stoch, distinct from held-out results.
 
-### 9D. Pre-Registered Criteria and Mechanistic Diagnosis
+### 9D. Target Success Criteria and Mechanistic Diagnosis
 
-| Pre-Registered Criterion | Target | Exp 5B-1 Result | **Exp 5B-2 Result** | Status |
+*(Note: Target criteria below were set in the run plan before executing Exp 5B-2, but were not committed in git prior to the run.)*
+
+| Target Criterion | Target | Exp 5B-1 Result | **Exp 5B-2 Result** | Status |
 |---|---|---|---|---|
-| **1. Held-Out `latest greedy` Mean** | `> 68.0%` | `63.33%` | **`70.00%`** (`+6.67 pp`, `p = 0.00569`) | **PASS** (`+2.00 pp` margin) |
-| **2. Cross-Seed Std (`latest greedy`, `ddof=1`)** | `< 10.0%` | `14.15%` | **`1.32%`** (`10.7×` tighter!) | **STRONG PASS** |
-| **3. Every Seed Above Floor** | `3/3 > 60.0%` | `1/3` (`79.0 / 51.5 / 59.5%`) | **`3/3 >= 69.0%`** (`69.0 / 71.5 / 69.5%`) | **STRONG PASS** |
-| **4. Goal Conversion (`succ\|gvis`)** | `>= 90.0%` | `92.0%` | **`95.5%`** greedy / **`95.1%`** stoch (`3/3 >= 94.3%`) | **STRONG PASS** |
-| **5. Task Goal Discovery (`gvis`)** | `> 72.0%` | `68.7%` greedy / `70.7%` stoch | **`73.3%`** greedy / **`77.8%`** stoch | **PASS** |
-| **6. Critic Calibration (`task_critic_V`)** | `< 1.0` | `0.62–0.77` (max `0.927`) | **`0.68–0.70`** (max **`0.827`**) | **STRONG PASS** |
+| **1. Held-Out `latest greedy` Mean** | `> 68.0%` | `63.33%` | **`70.00%`** (`+6.67 pp`, `69.0 / 71.5 / 69.5%`) | **MET** (`+2.00 pp` margin) |
+| **2. Cross-Seed SD (`latest greedy`, `ddof=1`)** | `< 10.0%` | `14.15%` | **`1.32%`** (`10.7×` tighter) | **MET** |
+| **3. Every Seed Above Floor** | `3/3 > 60.0%` | `1/3` (`79.0 / 51.5 / 59.5%`) | **`3/3 >= 69.0%`** (`69.0 / 71.5 / 69.5%`) | **MET** |
+| **4. Goal Conversion (`succ\|gvis`)** | `>= 90.0%` | `92.0%` | **`95.5%`** greedy / **`95.1%`** stoch (`3/3 >= 94.3%`) | **MET** |
+| **5. Task Goal Discovery (`gvis`)** | `> 72.0%` | `68.7%` greedy / `70.7%` stoch | **`73.3%`** greedy / **`77.8%`** stoch | **MET** |
+| **6. Critic Calibration (`task_critic_V`)** | `< 1.0` | `0.62–0.77` (max `0.927`) | **`0.68–0.70`** (max **`0.827`**) | **MET** |
 
-**6/6 criteria pass**, with the critic coverage limitation above. Greedy SD falls **10.7×** from ±14.15% to ±1.32%; this is a ratio of standard deviations, not variances. All three seeds select their final checkpoint (**3/3 best == latest at 100k**); no best-to-final decline is observed in this pack. Best-greedy improvement over 5B-1 remains inconclusive (p=0.0951), and seed 0 regresses even as the weak seeds improve.
+**All 6 target criteria were met**, with the critic coverage limitation above (`s0/s1` complete logs; `s2` via heartbeats/final). Greedy SD falls **10.7×** from ±14.15% to ±1.32% (a ratio of standard deviations, not variances). All three seeds select their final checkpoint (**3/3 best == latest at 100k**); no best-to-final decline is observed in this pack. Best-greedy improvement over 5B-1 remains inconclusive (`+4.17 pp`; within-checkpoint `p=0.0951`), and `seed 0` regresses (`79.0% → 69.0%`) even as the weaker seeds improve (`+12.5 pp` / `+10.0 pp` on `best`, `+20.0 pp` / `+10.0 pp` on `latest`).
 
 Task held-out gvis rises from **62.3 / 63.7%** (4b greedy / stoch) through **68.7 / 70.7%** (5B-1) to **73.3 / 77.8%** (5B-2). Conditional conversion rises from **75.5 / 75.5%** through **92.0 / 93.5%** to **95.5 / 95.1%**. These are per-seed means; multiplying the means need not exactly reproduce mean success. The plot uses held-out `N=200` gvis throughout; standard `N=100` evaluation is reported separately.
 

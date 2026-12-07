@@ -12,6 +12,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 PLOTS_DIR = ROOT / "plots"
+HELDOUT_SUMMARY_PATH = ROOT / "results" / "heldout_summary.json"
 
 DREAMER_METRICS_DIR = (
     ROOT
@@ -32,78 +33,26 @@ BASELINE_EVAL_PATH = (
 PPO_SUMMARY_PATH = ROOT / "artifacts" / "ppo" / "metrics" / "run_summary.json"
 DREAMS_PAYLOAD_PATH = ROOT / "artifacts" / "dream_viz" / "dreams_payload.json"
 
-# Verified unseen held-out N=200 (seeds 100..299) evaluation metrics
-# from the read-only CPU evaluation harness (weights_only=True, max_steps=100, Full-7).
-HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = {
-    "latest_greedy": {
-        "baseline": [29.0, 42.5],        # seeds 0, 1 (seed 2 pending)
-        "exp4b": [41.0, 57.5, 43.0],     # seeds 0, 1, 2
-        "exp5b1": [79.0, 51.5, 59.5],    # seeds 0, 1, 2
-        "exp5b2": [69.0, 71.5, 69.5],
-    },
-    "latest_stoch": {
-        "baseline": [30.5, 43.5],        # seeds 0, 1
-        "exp4b": [40.0, 61.5, 44.0],     # seeds 0, 1, 2
-        "exp5b1": [79.0, 55.0, 64.5],    # seeds 0, 1, 2
-        "exp5b2": [74.5, 76.0, 71.5],
-    },
-    "best_greedy": {
-        "baseline": [36.5, 57.5],        # seeds 0, 1
-        "exp4b": [45.0, 64.0, 45.5],     # seeds 0, 1, 2
-        "exp5b1": [79.0, 59.0, 59.5],    # seeds 0, 1, 2
-        "exp5b2": [69.0, 71.5, 69.5],
-    },
-    "best_stoch": {
-        "baseline": [37.0, 48.0],        # seeds 0, 1
-        "exp4b": [43.0, 56.5, 41.0],     # seeds 0, 1, 2
-        "exp5b1": [79.0, 56.5, 64.5],    # seeds 0, 1, 2
-        "exp5b2": [74.5, 76.0, 71.5],
-    },
-}
+_HELDOUT_SUMMARY = json.loads(HELDOUT_SUMMARY_PATH.read_text(encoding="utf-8"))
+_HELDOUT_N200 = _HELDOUT_SUMMARY["heldout_n200"]
+_STD_REFS = _HELDOUT_SUMMARY["standard_reference_evals"]
 
-HELDOUT_N200_MEAN_RETURNS: dict[str, dict[str, list[float]]] = {
-    "latest_greedy": {
-        "baseline": [0.2218, 0.3205],
-        "exp4b": [0.3154, 0.4207, 0.3161],
-        "exp5b1": [0.5435, 0.4110, 0.4652],
-        "exp5b2": [0.4848, 0.5099, 0.4885],
-    },
-    "best_greedy": {
-        "baseline": [0.2634, 0.3864],
-        "exp4b": [0.3338, 0.4433, 0.3415],
-        "exp5b1": [0.5435, 0.4280, 0.4652],
-        "exp5b2": [0.4848, 0.5099, 0.4885],
-    },
-    "latest_stoch": {
-        "exp5b2": [0.4991, 0.5185, 0.4893],
-    },
-    "best_stoch": {
-        "exp5b2": [0.4991, 0.5185, 0.4893],
-    },
-}
+# Loaded from committed results/heldout_summary.json (unseen held-out N=200, seeds 100..299).
+HELDOUT_N200_WIN_RATES: dict[str, dict[str, list[float]]] = _HELDOUT_N200["win_rates_pct"]
+HELDOUT_N200_MEAN_RETURNS: dict[str, dict[str, list[float]]] = _HELDOUT_N200["mean_returns"]
 
-# Exact pooled N=600 (3 seeds x 200 unseen episodes) McNemar p-values: Exp 5B-1 vs Exp 4b.
-EXP5B1_VS_EXP4B_MCNEMAR_P: dict[str, float] = {
-    "latest_greedy": 1.05e-11,
-    "latest_stoch": 5.13e-14,
-    "best_greedy": 2.19e-10,
-    "best_stoch": 8.57e-19,
-}
+# Within-checkpoint episode-level paired McNemar p-values (N=600 pooled episodes, NOT across-seed tests).
+EXP5B1_VS_EXP4B_MCNEMAR_P: dict[str, float] = _HELDOUT_N200["within_checkpoint_mcnemar_p_n600"]["exp5b1_vs_exp4b"]
 
-# Verified unseen held-out N=200 (seeds 100..299) decomposition: (gvis %, exact succ|gvis %).
 HELDOUT_N200_DECOMP_LATEST_GREEDY: dict[str, list[tuple[float, float]]] = {
-    "exp4b": [
-        (53.0, 82 / 106 * 100.0),
-        (71.0, 115 / 142 * 100.0),
-        (63.0, 86 / 126 * 100.0),
-    ],
-    "exp5b1": [
-        (84.0, 158 / 168 * 100.0),
-        (57.0, 103 / 114 * 100.0),
-        (65.0, 119 / 130 * 100.0),
-    ],
+    method: [(row["gvis_pct"], row["succ_given_gvis_pct"]) for row in rows]
+    for method, rows in _HELDOUT_N200["decomposition_latest_greedy"].items()
 }
-EXP5B1_SEED1_BEST_GREEDY_DECOMP: tuple[float, float] = (70.5, 118 / 141 * 100.0)  # 75.6k ckpt (59.0% win)
+_S1_BEST = _HELDOUT_N200["exp5b1_seed1_best_greedy_decomp"]
+EXP5B1_SEED1_BEST_GREEDY_DECOMP: tuple[float, float] = (
+    float(_S1_BEST["gvis_pct"]),
+    float(_S1_BEST["succ_given_gvis_pct"]),
+)
 
 
 def _load_json(path: Path) -> dict:
@@ -281,11 +230,29 @@ def generate_learning_curve() -> Path:
 
 
 def generate_method_comparison() -> Path:
-    # Frozen reference figures verified in results.md, Section 1B.
-    baseline_eval = {"random": {"success_rate": 0.03, "mean_return": 0.021},
-                     "planner_clean": {"success_rate": 0.04, "mean_return": 0.034}}
-    ppo_summary = {"success_rate": 0.14, "mean_return": 0.134}
-    exp4_summary = {"final_eval": {"greedy": {"success_rate": 0.0, "mean_return": 0.0}}}
+    # Frozen reference figures loaded from committed results/heldout_summary.json.
+    baseline_eval = {
+        "random": {
+            "success_rate": _STD_REFS["random"]["success_rate_pct"] / 100.0,
+            "mean_return": _STD_REFS["random"]["mean_return"],
+        },
+        "planner_clean": {
+            "success_rate": _STD_REFS["frozen_wm_cem"]["success_rate_pct"] / 100.0,
+            "mean_return": _STD_REFS["frozen_wm_cem"]["mean_return"],
+        },
+    }
+    ppo_summary = {
+        "success_rate": _STD_REFS["ppo_100k"]["success_rate_pct"] / 100.0,
+        "mean_return": _STD_REFS["ppo_100k"]["mean_return"],
+    }
+    exp4_summary = {
+        "final_eval": {
+            "greedy": {
+                "success_rate": _STD_REFS["exp4_coupled_plan2explore"]["success_rate_pct"] / 100.0,
+                "mean_return": _STD_REFS["exp4_coupled_plan2explore"]["mean_return"],
+            }
+        }
+    }
 
     base_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["baseline"]
     exp4b_latest_ho_wins = HELDOUT_N200_WIN_RATES["latest_greedy"]["exp4b"]
@@ -1479,12 +1446,23 @@ def generate_exp5b2_dreamerv3() -> Path:
                 for i, (m, c) in enumerate(zip(["o", "D", "^"], ["#0f172a", "#facc15", "#f43f5e"]))]
     left.legend(handles=handles, loc="upper left", bbox_to_anchor=(0, -0.09), ncol=5, fontsize=9)
 
-    # Means of per-seed conditional conversion rates (not ratio of mean rates).
+    # Means of per-seed conditional conversion rates loaded from results/heldout_summary.json.
+    gvis_greedy_means = [
+        float(np.mean([p[0] for p in HELDOUT_N200_DECOMP_LATEST_GREEDY[m]]))
+        for m in methods
+    ]
+    conv_greedy_means = [
+        float(np.mean([p[1] for p in HELDOUT_N200_DECOMP_LATEST_GREEDY[m]]))
+        for m in methods
+    ]
+    stoch_means = _HELDOUT_N200["decomposition_latest_stoch_means_pct"]
+    gvis_stoch_means = [float(stoch_means[m]["gvis_pct"]) for m in methods]
+    conv_stoch_means = [float(stoch_means[m]["succ_given_gvis_pct"]) for m in methods]
     series = [
-        ([62.333333, 68.666667, 73.333333], "#ea580c", "-", "o", "Task gvis · greedy"),
-        ([63.666667, 70.666667, 77.833333], "#ea580c", "--", "s", "Task gvis · stoch"),
-        ([75.5, 92.0, 95.5], "#047857", "-", "o", "succ | gvis · greedy"),
-        ([75.5, 93.5, 95.1], "#047857", "--", "s", "succ | gvis · stoch"),
+        (gvis_greedy_means, "#ea580c", "-", "o", "Task gvis · greedy"),
+        (gvis_stoch_means, "#ea580c", "--", "s", "Task gvis · stoch"),
+        (conv_greedy_means, "#047857", "-", "o", "succ | gvis · greedy"),
+        (conv_stoch_means, "#047857", "--", "s", "succ | gvis · stoch"),
     ]
     for vals, color, style, marker, label in series:
         right.plot(range(3), vals, color=color, linestyle=style, marker=marker, label=label, lw=2)
@@ -1506,7 +1484,7 @@ def generate_exp5b2_dreamerv3() -> Path:
         ax.set_axisbelow(True)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
-    fig.suptitle("Exp 5B-2 · DreamerV3 Stabilization: RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic",
+    fig.suptitle("Exp 5B-2 · Stabilization: RMSNorm + SiLU + Symlog Two-Hot 255-Bin Critic",
                  weight="bold", fontsize=14)
     fig.text(0.5, 0.015,
              "Unseen episodes 100..299: N=200 per training seed (s0, s1, s2), N=600 pooled; SD uses ddof=1. Right: per-seed means, latest checkpoints.\n"

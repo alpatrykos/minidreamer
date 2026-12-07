@@ -276,7 +276,9 @@ class DreamInspectorEngine:
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         self.device = device if isinstance(device, torch.device) else get_device(device)
-        self.default_horizon = max(1, int(horizon))
+        if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > 30:
+            raise ValueError(f"horizon must be an integer in [1, 30], got {horizon!r}.")
+        self.default_horizon = int(horizon)
         self.top_down_tile_size = max(4, int(top_down_tile_size))
 
         payload = load_checkpoint_payload(self.checkpoint_path, map_location=self.device)
@@ -352,6 +354,8 @@ class DreamInspectorEngine:
         self.truncated = False
         self.done = False
         self.history: list[dict[str, Any]] = []
+        self._cached_recon_state: RSSMState | None = None
+        self._cached_recon_hwc: np.ndarray | None = None
         self._stoch_rng = torch.Generator(device="cpu")
         self._stoch_rng.manual_seed(0)
 
@@ -469,10 +473,13 @@ class DreamInspectorEngine:
                 if self.explorer_actor_critic is not None
                 else None
             )
+            recon_hwc: np.ndarray | None = None
             recon_mse: float | None = None
             if self.world_model.decoder is not None:
-                recon = self.world_model.decoder(feat).squeeze(0).permute(1, 2, 0).detach().cpu().numpy()
-                recon_mse = float(np.mean((recon - self.current_obs) ** 2))
+                recon_hwc = self.world_model.decoder(feat).squeeze(0).permute(1, 2, 0).detach().cpu().numpy()
+                recon_mse = float(np.mean((recon_hwc - self.current_obs) ** 2))
+            self._cached_recon_state = self.state
+            self._cached_recon_hwc = recon_hwc
             latent = _extract_latent_summary(self.world_model, self.state)
         goal_info = _check_goal_pixels(self.current_obs)
         self.history.append(
@@ -692,14 +699,17 @@ class DreamInspectorEngine:
             recon_hwc: np.ndarray | None = None
             recon_png: str | None = None
             if self.world_model.decoder is not None:
-                recon_hwc = (
-                    self.world_model.decoder(feat)
-                    .squeeze(0)
-                    .permute(1, 2, 0)
-                    .detach()
-                    .cpu()
-                    .numpy()
-                )
+                if state is self._cached_recon_state and self._cached_recon_hwc is not None:
+                    recon_hwc = self._cached_recon_hwc
+                else:
+                    recon_hwc = (
+                        self.world_model.decoder(feat)
+                        .squeeze(0)
+                        .permute(1, 2, 0)
+                        .detach()
+                        .cpu()
+                        .numpy()
+                    )
                 recon_png = encode_rgb_png_base64(recon_hwc, quantize_colors=quantize_colors)
 
             v_task, critic_dist = _extract_critic_dist(

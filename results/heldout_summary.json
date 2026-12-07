@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "env_id": "MiniGrid-FourRooms-v0",
+    "observation": "64x64 egocentric RGB (7x7 partial view)",
+    "action_space": "full (7 actions)",
+    "max_steps": 100,
+    "heldout_eval_seeds": "100..299",
+    "episodes_per_seed": 200,
+    "rssm_posterior_sample": false,
+    "checkpoint_loading": "torch.load(..., weights_only=True)",
+    "huggingface_repo": "https://huggingface.co/PatrykT/minidreamer",
+    "checkpoint_paths": {
+      "exp4b": "artifacts/dreamer/exp4b/seed_{0,1,2}/checkpoints/dreamer_{best,latest}.pt",
+      "exp5b1": "artifacts/dreamer/exp5b1/seed_{0,1,2}/checkpoints/dreamer_{best,latest}.pt",
+      "exp5b2": "artifacts/dreamer/exp5b2/seed_{0,1,2}/checkpoints/dreamer_best.pt"
+    },
+    "statistical_note": "Primary comparisons are per-seed outcomes and mean +/- sample SD (ddof=1) over training seeds (n=3 for Exp 4b, Exp 5B-1, Exp 5B-2; n=2 for Baseline). Any McNemar p-values are within-checkpoint episode-level paired tests over fixed checkpoints (N=600), not across-seed significance tests over training seeds."
+  },
+  "standard_reference_evals": {
+    "random": {
+      "eval_split": "N=100 (seeds 0..99, s0)",
+      "success_rate_pct": 3.0,
+      "mean_return": 0.021
+    },
+    "frozen_wm_cem": {
+      "eval_split": "N=100 (seeds 0..99, s0)",
+      "success_rate_pct": 4.0,
+      "mean_return": 0.034
+    },
+    "exp3_offline_wm_cem": {
+      "eval_split": "N=50 (seeds 0..49, s0, discount=0.85)",
+      "success_rate_pct": 14.0,
+      "mean_return": 0.07988
+    },
+    "ppo_100k": {
+      "eval_split": "N=100 (seeds 0..99, s0)",
+      "success_rate_pct": 14.0,
+      "mean_return": 0.134,
+      "note": "Single untuned, memoryless 100k PPO baseline on a partially observable task."
+    },
+    "exp4_coupled_plan2explore": {
+      "eval_split": "N=100 (seeds 0..99, s0)",
+      "success_rate_pct": 0.0,
+      "mean_return": 0.0,
+      "note": "Wireheaded (V = 1.88-2.20 > R_max = 1.0)."
+    }
+  },
+  "heldout_n200": {
+    "training_seeds": {
+      "baseline": [0, 1],
+      "exp4b": [0, 1, 2],
+      "exp5b1": [0, 1, 2],
+      "exp5b2": [0, 1, 2]
+    },
+    "win_rates_pct": {
+      "latest_greedy": {
+        "baseline": [29.0, 42.5],
+        "exp4b": [41.0, 57.5, 43.0],
+        "exp5b1": [79.0, 51.5, 59.5],
+        "exp5b2": [69.0, 71.5, 69.5]
+      },
+      "latest_stoch": {
+        "baseline": [30.5, 43.5],
+        "exp4b": [40.0, 61.5, 44.0],
+        "exp5b1": [79.0, 55.0, 64.5],
+        "exp5b2": [74.5, 76.0, 71.5]
+      },
+      "best_greedy": {
+        "baseline": [36.5, 57.5],
+        "exp4b": [45.0, 64.0, 45.5],
+        "exp5b1": [79.0, 59.0, 59.5],
+        "exp5b2": [69.0, 71.5, 69.5]
+      },
+      "best_stoch": {
+        "baseline": [37.0, 48.0],
+        "exp4b": [43.0, 56.5, 41.0],
+        "exp5b1": [79.0, 56.5, 64.5],
+        "exp5b2": [74.5, 76.0, 71.5]
+      }
+    },
+    "mean_returns": {
+      "latest_greedy": {
+        "baseline": [0.2218, 0.3205],
+        "exp4b": [0.3154, 0.4207, 0.3161],
+        "exp5b1": [0.5435, 0.411, 0.4652],
+        "exp5b2": [0.4848, 0.5099, 0.4885]
+      },
+      "latest_stoch": {
+        "exp5b1": [0.5171, 0.4153, 0.4736],
+        "exp5b2": [0.4991, 0.5185, 0.4893]
+      },
+      "best_greedy": {
+        "baseline": [0.2634, 0.3864],
+        "exp4b": [0.3338, 0.4433, 0.3415],
+        "exp5b1": [0.5435, 0.428, 0.4652],
+        "exp5b2": [0.4848, 0.5099, 0.4885]
+      },
+      "best_stoch": {
+        "exp5b1": [0.5171, 0.4054, 0.4736],
+        "exp5b2": [0.4991, 0.5185, 0.4893]
+      }
+    },
+    "decomposition_latest_greedy": {
+      "exp4b": [
+        {"seed": 0, "gvis_pct": 53.0, "wins": 82, "gvis_episodes": 106, "succ_given_gvis_pct": 77.3585},
+        {"seed": 1, "gvis_pct": 71.0, "wins": 115, "gvis_episodes": 142, "succ_given_gvis_pct": 80.9859},
+        {"seed": 2, "gvis_pct": 63.0, "wins": 86, "gvis_episodes": 126, "succ_given_gvis_pct": 68.254}
+      ],
+      "exp5b1": [
+        {"seed": 0, "gvis_pct": 84.0, "wins": 158, "gvis_episodes": 168, "succ_given_gvis_pct": 94.0476},
+        {"seed": 1, "gvis_pct": 57.0, "wins": 103, "gvis_episodes": 114, "succ_given_gvis_pct": 90.3509},
+        {"seed": 2, "gvis_pct": 65.0, "wins": 119, "gvis_episodes": 130, "succ_given_gvis_pct": 91.5385}
+      ],
+      "exp5b2": [
+        {"seed": 0, "gvis_pct": 71.5, "wins": 138, "gvis_episodes": 143, "succ_given_gvis_pct": 96.5035},
+        {"seed": 1, "gvis_pct": 75.0, "wins": 143, "gvis_episodes": 150, "succ_given_gvis_pct": 95.3333},
+        {"seed": 2, "gvis_pct": 73.5, "wins": 139, "gvis_episodes": 147, "succ_given_gvis_pct": 94.5578}
+      ]
+    },
+    "decomposition_latest_stoch_means_pct": {
+      "exp4b": {"gvis_pct": 63.6667, "succ_given_gvis_pct": 75.5},
+      "exp5b1": {"gvis_pct": 70.6667, "succ_given_gvis_pct": 93.5},
+      "exp5b2": {"gvis_pct": 77.8333, "succ_given_gvis_pct": 95.1}
+    },
+    "exp5b1_seed1_best_greedy_decomp": {
+      "env_steps": 75590,
+      "gvis_pct": 70.5,
+      "wins": 118,
+      "gvis_episodes": 141,
+      "succ_given_gvis_pct": 83.6879
+    },
+    "within_checkpoint_mcnemar_p_n600": {
+      "note": "Episode-level paired McNemar p-values across fixed checkpoints (N=600 pooled episodes); NOT across-seed significance tests over training seeds (n=3).",
+      "exp5b1_vs_exp4b": {
+        "latest_greedy": 1.05e-11,
+        "latest_stoch": 5.13e-14,
+        "best_greedy": 2.19e-10,
+        "best_stoch": 8.57e-19
+      },
+      "exp5b2_vs_exp5b1": {
+        "latest_greedy": 0.00569,
+        "latest_stoch": 0.000678,
+        "best_greedy": 0.0951,
+        "best_stoch": 0.00164
+      }
+    }
+  }
+}

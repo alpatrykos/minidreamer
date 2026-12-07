@@ -21,9 +21,12 @@ def render_inspector_html(
     if mode == "replay":
         if embedded_data is None:
             raise ValueError("embedded_data is required when mode='replay'.")
-        # Escape '</' so embedded JSON can never prematurely close the <script> tag.
-        serialized = json.dumps(embedded_data, separators=(",", ":"), allow_nan=False).replace(
-            "</", "<\\/"
+        # Escape '<', '>', and '&' so embedded JSON can never trigger HTML5 script/comment breakouts.
+        serialized = (
+            json.dumps(embedded_data, separators=(",", ":"), allow_nan=False)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
         )
     else:
         serialized = "null"

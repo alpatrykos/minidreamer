@@ -177,31 +177,43 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
             return
         assert body is not None
 
+        snap: dict[str, Any] | None = None
+        err_msg: str | None = None
+
         with self.server.engine_lock:
             try:
-                if "policy" in body:
-                    self.server.policy = _validate_policy(body["policy"], self.server.engine)
-                if "horizon" in body:
-                    self.server.horizon = _validate_horizon(body["horizon"])
+                # Validate all fields into locals before mutating server or engine state.
+                next_policy = (
+                    _validate_policy(body["policy"], self.server.engine)
+                    if "policy" in body
+                    else self.server.policy
+                )
+                next_horizon = (
+                    _validate_horizon(body["horizon"])
+                    if "horizon" in body
+                    else self.server.horizon
+                )
+                next_erase_goal = self.server.erase_goal
                 if "erase_goal" in body and path != "/api/counterfactual":
                     if not isinstance(body["erase_goal"], bool):
                         raise ValueError("erase_goal must be a boolean.")
-                    self.server.erase_goal = body["erase_goal"]
+                    next_erase_goal = body["erase_goal"]
 
                 if path == "/api/reset":
                     seed = body.get("seed", self.server.engine.seed)
                     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2**31 - 1:
                         raise ValueError(f"seed must be an integer in [0, {2**31 - 1}], got {seed!r}.")
-                    self.server.engine.reset(seed=seed)
+                    self.server.policy = next_policy
+                    self.server.horizon = next_horizon
+                    self.server.erase_goal = next_erase_goal
+                    self.server.engine.reset(seed=seed, return_snapshot=False)
                     snap = self.server.engine.snapshot(
                         erase_goal=self.server.erase_goal,
                         policy=self.server.policy,
                         horizon=self.server.horizon,
                     )
-                    self._send_json(HTTPStatus.OK, snap)
-                    return
 
-                if path == "/api/step":
+                elif path == "/api/step":
                     if "action" not in body:
                         raise ValueError("Missing required field 'action'.")
                     action = body["action"]
@@ -221,31 +233,40 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                             raise ValueError("Checkpoint has no decoupled explorer actor.")
                     else:
                         raise ValueError(f"Invalid action type: {type(action).__name__}.")
+                    if self.server.engine.done:
+                        raise RuntimeError("Episode is already done; call reset() before stepping again.")
 
+                    self.server.policy = next_policy
+                    self.server.horizon = next_horizon
+                    self.server.erase_goal = next_erase_goal
                     snap = self.server.engine.step(
                         action,
                         policy=self.server.policy,
                         erase_goal=self.server.erase_goal,
                         horizon=self.server.horizon,
                     )
-                    self._send_json(HTTPStatus.OK, snap)
-                    return
 
-                if path == "/api/counterfactual":
+                elif path == "/api/counterfactual":
                     if "erase_goal" not in body or not isinstance(body["erase_goal"], bool):
                         raise ValueError("Field 'erase_goal' is required and must be a boolean.")
-                    self.server.erase_goal = body["erase_goal"]
+                    next_erase_goal = body["erase_goal"]
+                    self.server.policy = next_policy
+                    self.server.horizon = next_horizon
+                    self.server.erase_goal = next_erase_goal
                     snap = self.server.engine.snapshot(
                         erase_goal=self.server.erase_goal,
                         policy=self.server.policy,
                         horizon=self.server.horizon,
                     )
-                    self._send_json(HTTPStatus.OK, snap)
-                    return
 
             except (ValueError, RuntimeError) as exc:
-                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
-                return
+                err_msg = str(exc)
+
+        if err_msg is not None:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, err_msg)
+            return
+        assert snap is not None
+        self._send_json(HTTPStatus.OK, snap)
 
     def do_PUT(self) -> None:  # noqa: N802
         self._send_error_json(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")

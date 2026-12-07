@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "minidreamer"
 version = "0.1.0"
-description = "PlaNet-style world model planning for pixel-based MiniGrid"
+description = "Compact PyTorch Dreamer-style world-model RL codebase for pixel-based MiniGrid with diagnostics and an interactive Dream Inspector"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { file = "LICENSE" }
-authors = [{ name = "OpenAI Codex" }]
+authors = [{ name = "alpatrykos" }]
 dependencies = [
   "gymnasium>=0.29,<1.1",
   "minigrid>=2.3.1",
@@ -29,6 +29,9 @@ dev = [
 
 [project.scripts]
 cloudpack = "cloudpack.cli:main"
+minidreamer-inspect = "minidreamer.inspector.cli:main"
+minidreamer-train-dreamer = "train_dreamer:main"
+minidreamer-train-world-model-offline = "train_world_model_offline:main"
 minidreamer-collect-random = "minidreamer.data.collect_random:main"
 minidreamer-train-world-model = "train_world_model:main"
 minidreamer-evaluate = "evaluate:main"
@@ -37,7 +40,10 @@ minidreamer-train-runpod = "minidreamer.remote.runpod:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-py-modules = ["train_world_model", "evaluate"]
+py-modules = ["train_world_model", "train_world_model_offline", "train_dreamer", "evaluate", "inspect_dream"]
+
+[tool.setuptools.package-data]
+"minidreamer.inspector" = ["ui.html"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

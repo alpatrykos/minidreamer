@@ -646,7 +646,7 @@
   <div id="cf-banner" class="cf-banner">
     <div>
       <strong>Counterfactual Intervention Active:</strong>
-      Green goal pixels painted gray (<code>G := R</code>, matching <code>diagnostics.py</code>) before encoder + posterior update. Real episode state is untouched.
+      Current frame's green goal pixels painted gray (<code>G := R</code>, single-step fork from prior RSSM state) before encoder + posterior update. Real episode state is untouched.
     </div>
     <div class="cf-metrics" id="cf-metrics"></div>
   </div>
@@ -867,6 +867,26 @@
     return b64 ? "data:image/png;base64," + b64 : "";
   }
 
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function setImgPng(imgEl, b64) {
+    if (!imgEl) return;
+    if (b64) {
+      imgEl.src = pngUri(b64);
+      imgEl.style.display = "block";
+    } else {
+      imgEl.removeAttribute("src");
+      imgEl.style.display = "none";
+    }
+  }
+
   function fmtNum(v, digits = 3) {
     if (v === null || v === undefined || Number.isNaN(v)) return "—";
     return Number(v).toFixed(digits);
@@ -910,6 +930,7 @@
   }
 
   async function liveLoadState() {
+    if (state.busy) return;
     const q = new URLSearchParams({
       erase_goal: state.eraseGoal ? "1" : "0",
       policy: state.policy,
@@ -918,11 +939,13 @@
     if (snap) {
       state.snapshot = snap;
       state.metadata = snap.metadata || state.metadata;
+      state.eraseGoal = Boolean(snap.erase_goal);
       renderAll();
     }
   }
 
   async function liveReset(seed) {
+    if (state.busy) return;
     stopAutoPlay();
     const snap = await apiFetch("/api/reset", {
       method: "POST",
@@ -932,6 +955,7 @@
     if (snap) {
       state.snapshot = snap;
       state.metadata = snap.metadata || state.metadata;
+      state.eraseGoal = Boolean(snap.erase_goal);
       state.dreamH = 1;
       renderAll();
     }
@@ -951,21 +975,24 @@
     if (snap) {
       state.snapshot = snap;
       state.metadata = snap.metadata || state.metadata;
+      state.eraseGoal = Boolean(snap.erase_goal);
       if (snap.done) stopAutoPlay();
       renderAll();
     }
   }
 
   async function liveToggleCounterfactual(nextVal) {
-    state.eraseGoal = Boolean(nextVal);
+    if (state.busy) return;
+    const requested = Boolean(nextVal);
     const snap = await apiFetch("/api/counterfactual", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ erase_goal: state.eraseGoal, policy: state.policy }),
+      body: JSON.stringify({ erase_goal: requested, policy: state.policy }),
     });
     if (snap) {
       state.snapshot = snap;
       state.metadata = snap.metadata || state.metadata;
+      state.eraseGoal = Boolean(snap.erase_goal);
       renderAll();
     }
   }
@@ -1064,6 +1091,12 @@
     const cfBtn = $("cf-toggle-btn");
     cfBtn.classList.toggle("active", state.eraseGoal);
 
+    // Keep seed input synced with live engine seed unless the user is actively editing it.
+    const seedInput = $("seed-input");
+    if (seedInput && document.activeElement !== seedInput && snap.seed !== undefined && snap.seed !== null) {
+      seedInput.value = String(snap.seed);
+    }
+
     // Sync explorer option availability
     const polSel = $("policy-select");
     if (polSel) {
@@ -1109,37 +1142,34 @@
     const cfBranch = cf ? cf.branch : null;
 
     // 1. Real obs
-    $("img-obs-normal").src = pngUri(norm.obs_png);
+    setImgPng($("img-obs-normal"), norm.obs_png);
     $("box-obs-cf").classList.toggle("hidden", !cfBranch);
-    if (cfBranch) $("img-obs-cf").src = pngUri(cfBranch.obs_png);
+    if (cfBranch) setImgPng($("img-obs-cf"), cfBranch.obs_png);
+    else setImgPng($("img-obs-cf"), null);
 
     const gs = norm.green_summary || {};
     $("obs-stats").innerHTML =
       '<span>Green px: <b>' + (gs.green_pixel_count ?? 0) + '</b></span>' +
       '<span>Max G-excess: <b>' + fmtNum(gs.max_green_excess, 3) + '</b></span>' +
-      '<span>Last act: <b>' + (snap.last_action_name || "start") + '</b></span>';
+      '<span>Last act: <b>' + escapeHtml(snap.last_action_name || "start") + '</b></span>';
 
     // 2. Recon
-    $("img-recon-normal").src = pngUri(norm.recon_png);
+    setImgPng($("img-recon-normal"), norm.recon_png);
     $("box-recon-cf").classList.toggle("hidden", !cfBranch || !cfBranch.recon_png);
-    if (cfBranch && cfBranch.recon_png) $("img-recon-cf").src = pngUri(cfBranch.recon_png);
+    if (cfBranch && cfBranch.recon_png) setImgPng($("img-recon-cf"), cfBranch.recon_png);
+    else setImgPng($("img-recon-cf"), null);
 
     const ratioTxt = gs.decoded_to_true_ratio !== null && gs.decoded_to_true_ratio !== undefined
       ? (gs.decoded_to_true_ratio * 100).toFixed(0) + "%"
       : "—";
-    $("recon-stats").innerHTML =
-      '<span>Recon MSE: <b>' + fmtNum(norm.recon_mse, 5) + '</b></span>' +
-      '<span>Green fidelity: <b>' + ratioTxt + '</b></span>' +
-      (cfBranch ? '<span>CF MSE: <b style="color:#fda4af;">' + fmtNum(cfBranch.recon_mse, 5) + '</b></span>' : "");
+    $("recon-stats").innerHTML = norm.recon_png
+      ? '<span>Recon MSE: <b>' + fmtNum(norm.recon_mse, 5) + '</b></span>' +
+        '<span>Green fidelity: <b>' + ratioTxt + '</b></span>' +
+        (cfBranch ? '<span>CF MSE: <b style="color:#fda4af;">' + fmtNum(cfBranch.recon_mse, 5) + '</b></span>' : "")
+      : '<span>No decoder in checkpoint (<code>use_decoder=False</code>)</span>';
 
     // 4. Top-down map
-    const mapImg = $("img-topdown");
-    if (snap.top_down_png) {
-      mapImg.src = pngUri(snap.top_down_png);
-      mapImg.style.display = "block";
-    } else {
-      mapImg.style.display = "none";
-    }
+    setImgPng($("img-topdown"), snap.top_down_png);
     const posTxt = snap.agent_pos ? "(" + snap.agent_pos[0] + "," + snap.agent_pos[1] + ")" : "—";
     $("ep-stats").innerHTML =
       '<span>Step: <b>' + snap.step + '</b></span>' +
@@ -1174,15 +1204,17 @@
     const cfCur = cfDream && cfDream.steps && cfDream.steps[state.dreamH - 1];
 
     $("dream-frame-tag").textContent = "Normal h=" + cur.h + " (" + cur.action_name + ")";
-    $("img-dream-normal").src = pngUri(cur.frame_png);
-    $("box-dream-cf").classList.toggle("hidden", !cfCur);
-    if (cfCur) {
+    setImgPng($("img-dream-normal"), cur.frame_png);
+    $("box-dream-cf").classList.toggle("hidden", !cfCur || !cfCur.frame_png);
+    if (cfCur && cfCur.frame_png) {
       $("dream-cf-tag").textContent = "CF h=" + cfCur.h + " (" + cfCur.action_name + ")";
-      $("img-dream-cf").src = pngUri(cfCur.frame_png);
+      setImgPng($("img-dream-cf"), cfCur.frame_png);
+    } else {
+      setImgPng($("img-dream-cf"), null);
     }
 
     $("dream-step-stats").innerHTML =
-      '<span>Act: <b>' + cur.action_name + '</b> (' + (cur.action_prob * 100).toFixed(0) + '%)</span>' +
+      '<span>Act: <b>' + escapeHtml(cur.action_name) + '</b> (' + (cur.action_prob * 100).toFixed(0) + '%)</span>' +
       '<span>r̂: <b style="color:#4ade80;">' + fmtNum(cur.reward, 4) + '</b></span>' +
       '<span>p(done): <b style="color:#fbbf24;">' + (cur.done_prob * 100).toFixed(1) + '%</b></span>' +
       '<span>V(z_h): <b>' + fmtNum(cur.v_task, 3) + '</b></span>' +
@@ -1195,7 +1227,15 @@
       const hit = st.reward >= 0.1 || st.done_prob >= 0.35;
       div.className = "thumb" + (st.h === state.dreamH ? " active" : "") + (hit ? " reward-hit" : "");
       div.title = "h=" + st.h + " act=" + st.action_name + " r̂=" + fmtNum(st.reward, 3) + " p(done)=" + (st.done_prob * 100).toFixed(1) + "%";
-      div.innerHTML = '<img src="' + pngUri(st.frame_png) + '" alt="h' + st.h + '"><span>' + st.h + '</span>';
+      if (st.frame_png) {
+        const img = document.createElement("img");
+        img.src = pngUri(st.frame_png);
+        img.alt = "h" + st.h;
+        div.appendChild(img);
+      }
+      const sp = document.createElement("span");
+      sp.textContent = String(st.h);
+      div.appendChild(sp);
       div.addEventListener("click", () => {
         state.dreamH = st.h;
         renderDreamPanel(dream, cfDream);
@@ -1402,7 +1442,7 @@
       const expP = norm.explorer_action_probs ? norm.explorer_action_probs[i] : null;
       const cfP = cf ? cf.task_action_probs[i] : null;
       row.innerHTML =
-        '<span>' + names[i] + '</span>' +
+        '<span>' + escapeHtml(names[i]) + '</span>' +
         '<div class="action-bar-bg">' +
           '<div class="action-bar-fill" style="width:' + (p * 100).toFixed(1) + '%"></div>' +
           (expP !== null ? '<div class="action-bar-exp" style="width:' + (expP * 100).toFixed(1) + '%" title="Explorer: ' + (expP * 100).toFixed(1) + '%"></div>' : '') +

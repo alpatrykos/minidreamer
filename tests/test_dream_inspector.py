@@ -505,3 +505,113 @@ def test_cli_export_html_gaussian_checkpoint(tmp_path: Path, capsys: pytest.Capt
     assert "Gaussian 32-d RSSM" in html
     assert "http://" not in html and "https://" not in html
 
+
+def test_render_inspector_html_escapes_script_and_comment_breakouts() -> None:
+    from minidreamer.inspector.ui import render_inspector_html
+
+    tricky_payload = {
+        "version": 1,
+        "metadata": {
+            "checkpoint_name": "demo<!--<script>alert(1)</script>&x.pt",
+            "honesty_note": "</script><script>evil()</script>",
+        },
+        "episodes": [],
+    }
+    html = render_inspector_html(mode="replay", embedded_data=tricky_payload)
+    match = re.search(
+        r'<script id="minidreamer-replay-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    assert match is not None
+    raw_json_block = match.group(1)
+    assert "<" not in raw_json_block
+    assert ">" not in raw_json_block
+    assert "&" not in raw_json_block
+    parsed = json.loads(raw_json_block)
+    assert parsed["metadata"]["checkpoint_name"] == tricky_payload["metadata"]["checkpoint_name"]
+    assert parsed["metadata"]["honesty_note"] == tricky_payload["metadata"]["honesty_note"]
+
+
+def test_server_post_400_does_not_partially_mutate_state(tmp_path: Path) -> None:
+    ckpt = _make_discrete_twohot_checkpoint(tmp_path)
+    engine = DreamInspectorEngine(ckpt, device="cpu", seed=100, horizon=5)
+    server = create_inspector_server(engine, host=DEFAULT_HOST, port=0, quiet=True)
+    host, port = server.server_address[:2]
+    base_url = f"http://{host}:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert server.policy == "greedy"
+        assert server.horizon == 5
+        assert server.erase_goal is False
+
+        # Rejected /api/reset must not mutate policy, horizon, or erase_goal.
+        st, _, _ = _http_request(
+            f"{base_url}/api/reset",
+            method="POST",
+            body=json.dumps({"policy": "stoch", "horizon": 7, "erase_goal": True, "seed": -1}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 400
+        assert server.policy == "greedy"
+        assert server.horizon == 5
+        assert server.erase_goal is False
+
+        # Rejected /api/step must not mutate policy, horizon, or erase_goal.
+        st, _, _ = _http_request(
+            f"{base_url}/api/step",
+            method="POST",
+            body=json.dumps({"policy": "stoch", "horizon": 9, "erase_goal": True, "action": 99}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 400
+        assert server.policy == "greedy"
+        assert server.horizon == 5
+        assert server.erase_goal is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()
+
+
+@pytest.mark.parametrize("bad_horizon", [0, -1, 31, 50, True, False])
+def test_engine_init_rejects_invalid_horizon(tmp_path: Path, bad_horizon: Any) -> None:
+    ckpt = _make_gaussian_mse_checkpoint(tmp_path)
+    with pytest.raises(ValueError, match="horizon"):
+        DreamInspectorEngine(ckpt, device="cpu", seed=100, horizon=bad_horizon)
+
+
+def test_cli_parser_rejects_out_of_range_horizon() -> None:
+    from minidreamer.inspector.cli import build_arg_parser
+
+    parser = build_arg_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--checkpoint", "dummy.pt", "--horizon", "50"])
+
+
+def test_heldout_summary_json_consistency() -> None:
+    summary_path = Path(__file__).resolve().parents[1] / "results" / "heldout_summary.json"
+    assert summary_path.exists()
+    data = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert data["provenance"]["huggingface_repo"] == "https://huggingface.co/PatrykT/minidreamer"
+
+    ho = data["heldout_n200"]
+    wins = ho["win_rates_pct"]
+    # Verify exact Exp 5B-2 best == latest equality and 3-seed means.
+    assert wins["latest_greedy"]["exp5b2"] == wins["best_greedy"]["exp5b2"] == [69.0, 71.5, 69.5]
+    assert wins["latest_stoch"]["exp5b2"] == wins["best_stoch"]["exp5b2"] == [74.5, 76.0, 71.5]
+    assert abs(float(np.mean(wins["latest_greedy"]["exp5b2"])) - 70.0) < 1e-6
+    assert abs(float(np.mean(wins["latest_stoch"]["exp5b2"])) - 74.0) < 1e-6
+
+    # Verify per-seed decomposition arithmetic: wins / gvis_episodes == succ_given_gvis_pct.
+    for method, rows in ho["decomposition_latest_greedy"].items():
+        assert len(rows) == len(ho["training_seeds"][method])
+        for row in rows:
+            expected_conv = (row["wins"] / row["gvis_episodes"]) * 100.0
+            assert abs(row["succ_given_gvis_pct"] - expected_conv) < 1e-3
+            expected_win_pct = (row["wins"] / 200.0) * 100.0
+            assert abs(wins["latest_greedy"][method][row["seed"]] - expected_win_pct) < 1e-6
+
+

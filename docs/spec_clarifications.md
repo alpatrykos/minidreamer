@@ -1,5 +1,7 @@
 # Spec Clarifications
 
+> **Historical Note (Phase 1 / PlaNet-CEM Milestone):** This document records early v1 implementation defaults from the initial PlaNet/CEM milestone and has been **superseded** by the current online Dreamer-style implementation (which now includes latent Actor-Critic imagination learning, discrete `32×32` categorical RSSM with KL balancing and `1%` unimix, `RMSNorm + SiLU` MLPs, symlog two-hot 255-bin critics, decoupled Plan2Explore latent disagreement curiosity, and the Interactive Dream Inspector). See [results.md](../results.md) and [docs/world_model_field_guide.md](world_model_field_guide.md) for current architecture and results.
+
 This document records the implementation choices the spec left open enough that code needed an explicit default.
 
 ## Implemented choices
