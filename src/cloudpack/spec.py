@@ -87,11 +87,11 @@ class BudgetPolicy(Validated):
 
     def plan(self, *, hourly_usd: float, expected_minutes: float | None,
              wall_time_factor: float = 1.0, balance_usd: float | None = None,
-             max_hourly_usd: float | None = None) -> "BudgetPlan":
+             max_hourly_usd: float | None = None, allow_zero_hourly: bool = False) -> "BudgetPlan":
         from .budget import plan
         return plan(self, hourly_usd=hourly_usd, expected_minutes=expected_minutes,
                     wall_time_factor=wall_time_factor, balance_usd=balance_usd,
-                    max_hourly_usd=max_hourly_usd)
+                    max_hourly_usd=max_hourly_usd, allow_zero_hourly=allow_zero_hourly)
 
 
 @dataclass(frozen=True)

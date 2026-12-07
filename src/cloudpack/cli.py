@@ -29,11 +29,15 @@ def main(argv=None, *, provider=None, ledger=None):
     p = commands.add_parser('status', allow_abbrev=False)
     p.add_argument('--run-dir', required=True, type=Path)
     p = commands.add_parser('sync', allow_abbrev=False)
+    p.add_argument('--colab-auth', choices=('oauth2', 'adc'))
+    p.add_argument('--colab-config')
     p.add_argument('--manifest', required=True, type=Path)
     p.add_argument('--policy', choices=('minimal', 'essential', 'full'))
     for name in ('audit', 'reap'):
         p = commands.add_parser(name, allow_abbrev=False)
-        p.add_argument('--provider', choices=('runpod',), default='runpod')
+        p.add_argument('--provider', choices=('runpod', 'colab'), default='runpod')
+        p.add_argument('--colab-auth', choices=('oauth2', 'adc'))
+        p.add_argument('--colab-config')
         p.add_argument('--prefix', required=True)
         if name == 'audit':
             p.add_argument('--account-wide', action='store_true')
@@ -45,7 +49,24 @@ def main(argv=None, *, provider=None, ledger=None):
     args = parser.parse_args(argv)
     redactor = SecretRegistry([os.environ.get('RUNPOD_API_KEY', '')])
     ledger = ledger or RunLedger(redactor=redactor)
-    provider = provider or RunPodProvider(os.environ.get('RUNPOD_API_KEY', ''), redactor=redactor)
+    if provider is None:
+        provider_name = getattr(args, 'provider', 'runpod')
+        options = {}
+        if args.command in ('plan', 'run'):
+            spec = load_spec(args.spec)
+            provider_name, options = spec.provider, spec.provider_options
+        if args.command == 'sync':
+            saved = json.loads(args.manifest.read_text())['spec']
+            provider_name = saved['provider']
+            options = saved.get('provider_options', {})
+        if provider_name == 'colab':
+            from .providers.colab import ColabProvider
+            provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'),
+                auth_mode=getattr(args, 'colab_auth', None) or options.get('auth_mode'),
+                config_path=getattr(args, 'colab_config', None) or options.get('config_path'),
+                ssh_private_key=options.get('ssh_private_key'), redactor=redactor)
+        else:
+            provider = RunPodProvider(os.environ.get('RUNPOD_API_KEY', ''), redactor=redactor)
     def output(value):
         print(json.dumps(redactor.redact_object(value), indent=2))
     try:
@@ -70,10 +91,14 @@ def main(argv=None, *, provider=None, ledger=None):
             spec_data['ssh_private_key'] = manifest['identity_file']
             spec = RunSpec.from_mapping(spec_data)
             instance_id = manifest['instance']['id']
-            endpoint = provider.wait_endpoint(instance_id, user=spec.ssh_user, timeout_s=60, poll_s=5)
             with tempfile.TemporaryDirectory() as directory:
-                transport = OpenSshTransport(endpoint, spec.ssh_private_key, run_dir=directory,
-                                             host_key_mode=spec.security.host_key_mode)
+                if hasattr(provider, 'make_transport'):
+                    from .providers.base import Instance
+                    transport = provider.make_transport(Instance(**manifest['instance']), spec, directory)
+                else:
+                    endpoint = provider.wait_endpoint(instance_id, user=spec.ssh_user, timeout_s=60, poll_s=5)
+                    transport = OpenSshTransport(endpoint, spec.ssh_private_key, run_dir=directory,
+                                                 host_key_mode=spec.security.host_key_mode)
                 controller = RunController(spec, provider, transport, redactor=redactor)
                 controller.manifest = JsonManifestStore(args.manifest, redactor=redactor)
                 controller.supervisor = SupervisorClient(transport, spec.layout.run_dir + '/supervisor.py', spec.layout.run_dir, security=spec.security, redactor=redactor)

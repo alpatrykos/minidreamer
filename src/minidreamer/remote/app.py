@@ -30,10 +30,11 @@ def build_run_spec(args, remote_config, repo_root):
     from . import runpod
     remote_config = {k: (v or {}) if k in ('pod', 'ssh', 'training', 'fallback', 'budget', 'artifacts') else v
                      for k, v in remote_config.items()}
+    provider_name = getattr(args, 'provider', None) or remote_config.get('provider', 'runpod')
     root = Path(repo_root).resolve()
     pod, ssh = remote_config.get('pod') or {}, remote_config.get('ssh') or {}
     remote = remote_config.get('remote') or {}
-    python_bin = remote.get('python_bin', remote.get('python', 'python3.11'))
+    python_bin = remote.get('python_bin', remote.get('python', 'python3' if provider_name == 'colab' else 'python3.11'))
     if not isinstance(python_bin, str) or not python_bin.strip() or '\x00' in python_bin:
         raise ValueError('remote.python_bin must be a nonempty executable name')
     pip_args = remote.get('pip_install_args', ['-e', '.'])
@@ -81,8 +82,8 @@ def build_run_spec(args, remote_config, repo_root):
     artifacts = ArtifactSyncPolicy.from_mapping({**asdict(builtin_policy(policy, classes=ARTIFACT_CLASSES)), **artifact_options})
     name = args.run_name or runpod.utc_timestamp()
     prefix = pod.get('name_prefix', 'minidreamer')
-    mount = pod.get('volume_mount_path', '/workspace')
-    spec = RunSpec(name, prefix, 'runpod', {'env': pod.get('env') or {}}, pod.get('image', runpod.DEFAULT_RUNPOD_IMAGE),
+    mount = pod.get('volume_mount_path', '/content' if provider_name == 'colab' else '/workspace')
+    spec = RunSpec(name, prefix, provider_name, {'env': pod.get('env') or {}, **(remote_config.get('colab') or {})}, pod.get('image', runpod.DEFAULT_RUNPOD_IMAGE),
         FallbackPolicy.from_mapping(fallback), BudgetPolicy.from_mapping(budget),
         PackSpec(tuple(packed), setup=setup, threads_per_job=getattr(args, 'threads_per_job', None),
                  thread_env_vars=THREAD_ENV, common_env={'PYTHONUNBUFFERED': '1'}),
@@ -93,6 +94,8 @@ def build_run_spec(args, remote_config, repo_root):
         ssh_public_key=Path(ssh.get('public_key_path', '~/.ssh/id_ed25519.pub')).expanduser(),
         keep_instance_minutes=10 if getattr(args, 'keep_pod', False) else 0)
     spec.validate()
+    if provider_name == 'colab' and ssh.get('private_key_path'):
+        spec.provider_options['ssh_private_key'] = str(spec.ssh_private_key)
     return spec
 
 
@@ -105,7 +108,13 @@ def run(args):
     config = {k: v or {} for k, v in config.items()}
     spec = build_run_spec(args, config, Path.cwd())
     secrets = SecretRegistry([os.environ.get(args.api_key_env, '')])
-    provider = RunPodProvider(os.environ.get(args.api_key_env, ''), args.api_base, redactor=secrets)
+    if spec.provider == 'colab':
+        from cloudpack.providers.colab import ColabProvider
+        options = config.get('colab') or {}
+        provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'), auth_mode=options.get('auth_mode'),
+            config_path=options.get('config_path'), ssh_private_key=spec.provider_options.get('ssh_private_key'), redactor=secrets)
+    else:
+        provider = RunPodProvider(os.environ.get(args.api_key_env, ''), args.api_base, redactor=secrets)
     controller = RunController(spec, provider, redactor=secrets)
     if args.dry_run:
         with tempfile.TemporaryDirectory() as directory:
@@ -114,7 +123,7 @@ def run(args):
         ttl_seconds = max(1, int(report['budget_plans'][0]['ttl_minutes'] * 60))
         request = InstanceRequest(f'{spec.name_prefix}-{spec.run_name}', rung,
             spec.fallback.security_tier, spec.image, spec.provider_options.get('env', {}), '', ttl_seconds)
-        report.update(pod_payload=provider.build_payload(request),
+        report.update(provider=spec.provider, **({'colab_create_argv': provider.build_create_argv(request)} if spec.provider == 'colab' else {'pod_payload': provider.build_payload(request)}),
                       train_script=runpod.resolve_train_script(config, args.train_script),
                       jobs=[dict(job_name=j.name, **j.labels) for j in spec.pack.jobs], threads_per_job=spec.pack.threads_per_job)
         print(json.dumps(secrets.redact_object(report), indent=2))
