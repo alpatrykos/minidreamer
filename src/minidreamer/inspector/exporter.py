@@ -3,12 +3,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable
 
-from minidreamer.inspector.engine import DreamInspectorEngine
+from minidreamer.inspector.engine import DreamInspectorEngine, mask_observation
 from minidreamer.inspector.ui import render_inspector_html
 
 
 def _compact_branch_for_export(branch: dict[str, Any]) -> dict[str, Any]:
     """Shrink JSON precision of dense probability matrices while preserving exact visual fidelity."""
+    dream = branch.get("dream")
+    if dream:
+        for sampled in dream.get("sampled_branches", []):
+            for step in sampled["steps"]:
+                if step["h"] not in (1, 5, 10, dream["horizon"]):
+                    step["frame_png"] = None
     lat = branch.get("latent")
     if isinstance(lat, dict) and lat.get("type") == "categorical" and "probs" in lat:
         lat["probs"] = [
@@ -63,6 +69,22 @@ def record_episode_for_export(
         _compact_branch_for_export(snap["normal"])
         if snap.get("counterfactual") is not None:
             _compact_branch_for_export(snap["counterfactual"]["branch"])
+        # Legacy green field stays in place; additional targets live in a compact map.
+        if "DoorKey" in engine.env_id and counterfactual_on_goal_visible:
+            targets = {}
+            for target in ("green", "yellow"):
+                if mask_observation(engine.current_obs, target)[1]:
+                    cf = snap.get("counterfactual") if target == "green" else None
+                    if cf is None:
+                        cf = engine.compute_counterfactual(mask_target=target, policy=policy,
+                            horizon=horizon, include_dream=include_dream, include_bin_arrays=False,
+                            quantize_colors=quantize_colors, normal_branch=snap["normal"])
+                    _compact_branch_for_export(cf["branch"])
+                    # The legacy field already stores green; do not duplicate its images.
+                    if target != "green" or snap.get("counterfactual") is None:
+                        targets[target] = cf
+            if targets:
+                snap["counterfactuals"] = targets
         return snap
 
     raw_steps.append(_capture_current(0, force_dream=True))

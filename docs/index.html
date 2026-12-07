@@ -581,9 +581,9 @@
       <div id="meta-line" class="meta-line">Loading checkpoint metadata...</div>
     </div>
     <div class="ctrl-group">
-      <button id="cf-toggle-btn" class="cf-toggle" title="Paint green goal pixels gray (G := R) before encoding, without mutating real env state (Key: G)">
+      <button id="cf-toggle-btn" class="cf-toggle" title="Toggle the selected mask before encoding (Key: G)">
         <span class="switch-pill"></span>
-        <span>Erase Green Goal (Counterfactual)</span>
+        <span>Toggle Mask (Counterfactual)</span>
       </button>
     </div>
   </div>
@@ -642,15 +642,19 @@
     </div>
   </div>
 
+  <div class="controls-bar"><label>Counterfactual Mask
+    <select id="mask-select"><option value="none">Off</option><option value="green">Green (Goal)</option><option value="yellow">Yellow (Key/Door)</option><option value="red">Red/Orange</option><option value="blue">Blue</option><option value="all_chroma">Grayscale</option></select>
+  </label></div>
   <!-- COUNTERFACTUAL DELTA BANNER -->
   <div id="cf-banner" class="cf-banner">
     <div>
       <strong>Counterfactual Intervention Active:</strong>
-      Current frame's green goal pixels painted gray (<code>G := R</code>, single-step fork from prior RSSM state) before encoder + posterior update. Real episode state is untouched.
+      Selected colour mask applied before the encoder and posterior update. The real episode state is untouched.
     </div>
     <div class="cf-metrics" id="cf-metrics"></div>
   </div>
 
+  <div id="branch-strip" class="controls-bar"></div>
   <!-- MAIN VISUAL ROW -->
   <div class="grid-main">
     <!-- 1. REAL OBSERVATION -->
@@ -667,8 +671,8 @@
           <img id="img-obs-normal" class="pixel-img" alt="Real egocentric observation">
         </div>
         <div id="box-obs-cf" class="frame-box hidden">
-          <span class="frame-tag cf">Erased (G:=R)</span>
-          <img id="img-obs-cf" class="pixel-img cf-border" alt="Counterfactual erased-goal observation">
+          <span class="frame-tag cf">Masked observation</span>
+          <img id="img-obs-cf" class="pixel-img cf-border" alt="Counterfactual masked observation">
         </div>
       </div>
       <div id="obs-stats" class="stat-row"></div>
@@ -703,7 +707,7 @@
           <div class="card-sub">Open-loop rollout inside the RSSM prior — zero real frames after step <code>t</code>.</div>
         </div>
         <div class="ctrl-group">
-          <button id="btn-dream-play" style="padding:3px 8px;font-size:11px;">Animate Dream</button>
+          <label>Dream Mode <select id="dream-mode"><option value="-1">Deterministic</option><option value="0">Sampled #1</option><option value="1">Sampled #2</option><option value="2">Sampled #3</option></select></label><button id="btn-dream-play" style="padding:3px 8px;font-size:11px;">Animate Dream</button>
           <span id="dream-summary-badge" class="badge">h=1..15</span>
         </div>
       </div>
@@ -812,7 +816,7 @@
       Shortcuts:
       <span class="kbd">Space</span> Agent step ·
       <span class="kbd">P</span> Play/Pause ·
-      <span class="kbd">G</span> Toggle Erase-Goal Counterfactual ·
+      <span class="kbd">G</span> Toggle Counterfactual Mask ·
       <span class="kbd">A</span>/<span class="kbd">←</span> Left ·
       <span class="kbd">W</span>/<span class="kbd">↑</span> Forward ·
       <span class="kbd">D</span>/<span class="kbd">→</span> Right ·
@@ -838,6 +842,8 @@
   const state = {
     mode: MODE,
     eraseGoal: false,
+    maskTarget: "green",
+    dreamMode: -1,
     policy: "greedy",
     dreamH: 1,
     dreamTimer: null,
@@ -864,16 +870,23 @@
       return Number.isSafeInteger(value) ? value : null;
     };
     return { ep: integer("ep"), step: integer("step"), h: integer("h"),
-      erase: get("erase") === "1" || get("erase") === "true" };
+      mask: get("mask"), erase: get("erase") === "1" || get("erase") === "true" };
   }
 
   const deepLink = readDeepLink(window.location);
+  if (["green", "yellow", "red", "blue", "all_chroma"].includes(deepLink.mask)) state.maskTarget = deepLink.mask;
+  function selectedCF(snap) {
+    if (!snap) return null;
+    if (snap.counterfactuals && snap.counterfactuals[state.maskTarget]) return snap.counterfactuals[state.maskTarget];
+    const cf = snap.counterfactual;
+    return cf && (cf.mask_target || "green") === state.maskTarget ? cf : null;
+  }
 
   function applyDeepLinkView() {
     const snap = state.snapshot;
     const maxH = snap && snap.normal.dream ? snap.normal.dream.steps.length : 1;
     state.dreamH = Math.max(1, Math.min(Math.max(1, maxH), deepLink.h ?? 1));
-    state.eraseGoal = deepLink.erase && Boolean(snap && snap.counterfactual);
+    state.eraseGoal = (deepLink.erase || Boolean(deepLink.mask && deepLink.mask !== "none")) && Boolean(selectedCF(snap));
     renderAll();
   }
 
@@ -958,6 +971,7 @@
     if (state.busy) return;
     const q = new URLSearchParams({
       erase_goal: state.eraseGoal ? "1" : "0",
+      mask: state.eraseGoal ? state.maskTarget : "none",
       policy: state.policy,
     });
     const snap = await apiFetch("/api/state?" + q.toString());
@@ -975,7 +989,7 @@
     const snap = await apiFetch("/api/reset", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ seed: Number(seed), policy: state.policy, erase_goal: state.eraseGoal }),
+      body: JSON.stringify({ seed: Number(seed), policy: state.policy, erase_goal: state.eraseGoal, mask_target: state.eraseGoal ? state.maskTarget : "none" }),
     });
     if (snap) {
       state.snapshot = snap;
@@ -995,7 +1009,7 @@
     const snap = await apiFetch("/api/step", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, policy: state.policy, erase_goal: state.eraseGoal }),
+      body: JSON.stringify({ action, policy: state.policy, erase_goal: state.eraseGoal, mask_target: state.eraseGoal ? state.maskTarget : "none" }),
     });
     if (snap) {
       state.snapshot = snap;
@@ -1012,7 +1026,7 @@
     const snap = await apiFetch("/api/counterfactual", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ erase_goal: requested, policy: state.policy }),
+      body: JSON.stringify({ erase_goal: requested, mask_target: requested ? state.maskTarget : "none", policy: state.policy }),
     });
     if (snap) {
       state.snapshot = snap;
@@ -1139,7 +1153,7 @@
   function renderCounterfactualBanner() {
     const snap = state.snapshot;
     const banner = $("cf-banner");
-    const cf = snap && snap.counterfactual;
+    const cf = snap && selectedCF(snap);
     if (!state.eraseGoal) {
       banner.classList.remove("visible");
       return;
@@ -1147,7 +1161,7 @@
     banner.classList.add("visible");
     const metricsEl = $("cf-metrics");
     if (!cf) {
-      metricsEl.innerHTML = '<span>No green goal counterfactual recorded on this non-goal step. Jump to a <b style="color:#86efac;">GOAL VISIBLE</b> step!</span>';
+      metricsEl.innerHTML = '<span>No counterfactual recorded for this mask on this frame.</span>';
       return;
     }
     const d = cf.delta || {};
@@ -1163,7 +1177,7 @@
     const snap = state.snapshot;
     if (!snap) return;
     const norm = snap.normal;
-    const cf = state.eraseGoal ? snap.counterfactual : null;
+    const cf = state.eraseGoal ? selectedCF(snap) : null;
     const cfBranch = cf ? cf.branch : null;
 
     // 1. Real obs
@@ -1206,6 +1220,36 @@
   }
 
   function renderDreamPanel(dream, cfDream) {
+    const originalDream = dream;
+    const originalCFDream = cfDream;
+    const sampled = dream && dream.sampled_branches;
+    const curve = dream && dream.divergence;
+    const selected = sampled && sampled[state.dreamMode];
+    if (selected) dream = selected;
+    if (state.dreamMode >= 0) cfDream = cfDream && cfDream.sampled_branches ? cfDream.sampled_branches[state.dreamMode] : null;
+    const branchStrip = $("branch-strip");
+    branchStrip.innerHTML = "";
+    if (sampled) {
+      sampled.forEach((branch, i) => {
+        const frame = branch.steps[state.dreamH - 1];
+        const tile = document.createElement("div");
+        tile.textContent = "Sampled #" + (i + 1) + " · h=" + state.dreamH;
+        if (frame && frame.frame_png) {
+          const img = document.createElement("img");
+          img.src = "data:image/png;base64," + frame.frame_png;
+          img.style.cssText = "width:72px;height:72px;image-rendering:pixelated;display:block";
+          tile.appendChild(img);
+        } else tile.textContent += " · frame omitted";
+        branchStrip.appendChild(tile);
+      });
+      const d = curve && curve[state.dreamH - 1];
+      if (d) {
+        const label = document.createElement("span");
+        label.textContent = "Branch std · pixels " + fmtNum(d.pixel_std, 5) + " · reward " + fmtNum(d.reward_std, 5) + " · V " + fmtNum(d.v_task_std, 5);
+        branchStrip.appendChild(label);
+      }
+    } else branchStrip.textContent = "Sampled futures unavailable in this replay.";
+
     const missingEl = $("dream-missing-note");
     const strip = $("dream-filmstrip");
     if (!dream || !dream.steps || !dream.steps.length) {
@@ -1263,7 +1307,7 @@
       div.appendChild(sp);
       div.addEventListener("click", () => {
         state.dreamH = st.h;
-        renderDreamPanel(dream, cfDream);
+        renderDreamPanel(originalDream, originalCFDream);
       });
       strip.appendChild(div);
     });
@@ -1360,12 +1404,12 @@
     const snap = state.snapshot;
     if (!snap) return;
     const norm = snap.normal;
-    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+    const cf = state.eraseGoal && selectedCF(snap) ? selectedCF(snap).branch : null;
 
     let kpiHtml = '<div class="kpi"><div class="kpi-label">V_task (Normal)</div><div class="kpi-val">' + fmtNum(norm.v_task, 4) + '</div></div>';
     if (cf) {
       const dv = cf.v_task - norm.v_task;
-      kpiHtml += '<div class="kpi"><div class="kpi-label">V_task (Erased Goal)</div><div class="kpi-val cf">' + fmtNum(cf.v_task, 4) + ' <span style="font-size:11px;">(' + fmtSigned(dv, 3) + ')</span></div></div>';
+      kpiHtml += '<div class="kpi"><div class="kpi-label">V_task (Masked)</div><div class="kpi-val cf">' + fmtNum(cf.v_task, 4) + ' <span style="font-size:11px;">(' + fmtSigned(dv, 3) + ')</span></div></div>';
     }
     if (norm.v_explorer !== null && norm.v_explorer !== undefined) {
       kpiHtml += '<div class="kpi"><div class="kpi-label">V_explorer</div><div class="kpi-val exp">' + fmtNum(norm.v_explorer, 4) + '</div></div>';
@@ -1456,7 +1500,7 @@
     const meta = activeMetadata();
     if (!snap) return;
     const norm = snap.normal;
-    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+    const cf = state.eraseGoal && selectedCF(snap) ? selectedCF(snap).branch : null;
     const names = meta.action_names || norm.task_action_probs.map((_, i) => "act_" + i);
     const list = $("action-list");
     list.innerHTML = "";
@@ -1489,7 +1533,7 @@
     const snap = state.snapshot;
     if (!snap) return;
     const norm = snap.normal;
-    const cf = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch : null;
+    const cf = state.eraseGoal && selectedCF(snap) ? selectedCF(snap).branch : null;
     const lat = cf ? cf.latent : norm.latent;
     const canvas = $("latent-canvas");
     const ctx = canvas.getContext("2d");
@@ -1554,6 +1598,7 @@
   }
 
   function renderAll() {
+    $("mask-select").value = state.eraseGoal ? state.maskTarget : "none";
     renderHeader();
     renderCounterfactualBanner();
     renderVisualPanels();
@@ -1611,12 +1656,22 @@
       const dream = snap && snap.normal && snap.normal.dream;
       if (!dream || !dream.steps.length) return;
       state.dreamH = (state.dreamH % dream.steps.length) + 1;
-      const cfDream = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch.dream : null;
+      const cfDream = state.eraseGoal && selectedCF(snap) ? selectedCF(snap).branch.dream : null;
       renderDreamPanel(dream, cfDream);
     }, 240);
   }
 
   // ---------- EVENT WIRING ----------
+  $("mask-select").addEventListener("change", (e) => {
+    const active = e.target.value !== "none";
+    if (active) state.maskTarget = e.target.value;
+    if (state.mode === "live") liveToggleCounterfactual(active);
+    else { state.eraseGoal = active; renderAll(); }
+  });
+  $("dream-mode").addEventListener("change", (e) => {
+    state.dreamMode = Number(e.target.value); renderAll();
+  });
+
   $("cf-toggle-btn").addEventListener("click", () => {
     if (state.mode === "live") {
       liveToggleCounterfactual(!state.eraseGoal);
@@ -1630,7 +1685,7 @@
     state.dreamH = Number(e.target.value);
     const snap = state.snapshot;
     if (snap) {
-      const cfDream = state.eraseGoal && snap.counterfactual ? snap.counterfactual.branch.dream : null;
+      const cfDream = state.eraseGoal && selectedCF(snap) ? selectedCF(snap).branch.dream : null;
       renderDreamPanel(snap.normal.dream, cfDream);
     }
   });
@@ -1651,7 +1706,7 @@
     document.querySelectorAll("#manual-actions button[data-act]").forEach((btn) => {
       btn.addEventListener("click", () => liveStep(Number(btn.getAttribute("data-act"))));
     });
-    state.eraseGoal = deepLink.erase;
+    state.eraseGoal = deepLink.erase || Boolean(deepLink.mask && deepLink.mask !== "none");
     const initialLoad = deepLink.ep !== null && deepLink.ep >= 0 && deepLink.ep <= 2147483647
       ? liveReset(deepLink.ep) : liveLoadState();
     initialLoad.then(applyDeepLinkView);
@@ -1659,7 +1714,7 @@
     $("controls-replay").style.display = "flex";
     $("shortcuts-bar").innerHTML =
       'Shortcuts: <span class="kbd">←</span>/<span class="kbd">→</span> Prev/Next step · ' +
-      '<span class="kbd">P</span> Play/Pause · <span class="kbd">G</span> Toggle Erase-Goal Counterfactual';
+      '<span class="kbd">P</span> Play/Pause · <span class="kbd">G</span> Toggle Counterfactual Mask';
     if (EMBEDDED && EMBEDDED.episodes && EMBEDDED.episodes.length) {
       const sel = $("ep-select");
       EMBEDDED.episodes.forEach((ep, idx) => {

@@ -97,9 +97,11 @@ def make_env(
     image_only: bool = True,
     action_names: Iterable[str] | None = None,
     render_mode: str | None = None,
+    max_steps: int | None = None,
 ) -> gym.Env:
     validated_env_id = validate_env_id(env_id)
-    env = gym.make(validated_env_id, render_mode=render_mode)
+    kwargs = {} if max_steps is None else {"max_steps": int(max_steps)}
+    env = gym.make(validated_env_id, render_mode=render_mode, **kwargs)
     env = gym.wrappers.RecordEpisodeStatistics(env)
     if rgb_partial_obs:
         env = RGBImgPartialObsWrapper(env)
@@ -135,6 +137,7 @@ def make_env_from_config(config: dict, seed: int | None = None) -> gym.Env:
         rgb_partial_obs=env_cfg.get("rgb_partial_obs", True),
         image_only=env_cfg.get("image_only", True),
         action_names=action_names_from_config(env_cfg),
+        max_steps=env_cfg.get("max_steps"),
     )
 
 

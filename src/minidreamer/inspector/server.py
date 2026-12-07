@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from minidreamer.inspector.engine import DreamInspectorEngine
+from minidreamer.inspector.engine import DreamInspectorEngine, validate_mask
 from minidreamer.inspector.ui import render_inspector_html
 
 DEFAULT_HOST = "127.0.0.1"
@@ -64,6 +64,7 @@ class InspectorHTTPServer(ThreadingHTTPServer):
         self.engine = engine
         self.engine_lock = threading.Lock()
         self.erase_goal = False
+        self.mask_target = None
         self.policy = "greedy"
         self.horizon = engine.default_horizon
         self.quiet = quiet
@@ -146,6 +147,7 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                         horizon = _parse_int_query(query["horizon"][-1], "horizon", 1, 30)
                     snap = self.server.engine.snapshot(
                         erase_goal=erase_goal,
+                        mask_target=query.get("mask", [None if "erase_goal" in query else self.server.mask_target])[-1],
                         policy=policy,
                         horizon=horizon,
                     )
@@ -209,6 +211,9 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                     if "horizon" in body
                     else self.server.horizon
                 )
+                next_mask = validate_mask(body["mask_target"]) if "mask_target" in body else (None if "erase_goal" in body else self.server.mask_target)
+                if "erase_goal" in body and not isinstance(body["erase_goal"], bool):
+                    raise ValueError("erase_goal must be a boolean.")
                 next_erase_goal = self.server.erase_goal
                 if "erase_goal" in body and path != "/api/counterfactual":
                     if not isinstance(body["erase_goal"], bool):
@@ -222,9 +227,11 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                     self.server.policy = next_policy
                     self.server.horizon = next_horizon
                     self.server.erase_goal = next_erase_goal
+                    self.server.mask_target = next_mask
                     self.server.engine.reset(seed=seed, return_snapshot=False)
                     snap = self.server.engine.snapshot(
                         erase_goal=self.server.erase_goal,
+                        mask_target=self.server.mask_target,
                         policy=self.server.policy,
                         horizon=self.server.horizon,
                     )
@@ -255,22 +262,26 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                     self.server.policy = next_policy
                     self.server.horizon = next_horizon
                     self.server.erase_goal = next_erase_goal
+                    self.server.mask_target = next_mask
                     snap = self.server.engine.step(
                         action,
                         policy=self.server.policy,
                         erase_goal=self.server.erase_goal,
+                        mask_target=self.server.mask_target,
                         horizon=self.server.horizon,
                     )
 
                 elif path == "/api/counterfactual":
-                    if "erase_goal" not in body or not isinstance(body["erase_goal"], bool):
+                    if "mask_target" not in body and ("erase_goal" not in body or not isinstance(body["erase_goal"], bool)):
                         raise ValueError("Field 'erase_goal' is required and must be a boolean.")
-                    next_erase_goal = body["erase_goal"]
+                    next_erase_goal = body.get("erase_goal", next_mask != "none")
                     self.server.policy = next_policy
                     self.server.horizon = next_horizon
                     self.server.erase_goal = next_erase_goal
+                    self.server.mask_target = next_mask
                     snap = self.server.engine.snapshot(
                         erase_goal=self.server.erase_goal,
+                        mask_target=self.server.mask_target,
                         policy=self.server.policy,
                         horizon=self.server.horizon,
                     )

@@ -805,3 +805,122 @@ setImmediate(() => {
         assert result["request"]["body"]["erase_goal"] == erase
     assert result["erase"] == erase
     assert result["h"] == (15 if "h=999" in query else 1)
+@pytest.mark.parametrize("target,pixel", [("green", [0, 1, 0]), ("yellow", [1, 1, 0]),
+    ("red", [1, .3, 0]), ("blue", [0, .3, 1]), ("all_chroma", [1, .2, .5])])
+def test_colour_masks(target, pixel):
+    from minidreamer.inspector.engine import mask_observation
+    obs = np.full((64, 64, 3), .2, dtype=np.float32)
+    obs[2, 2] = pixel
+    obs[62, 32] = [1, 0, 0]
+    before = obs.copy()
+    masked, count = mask_observation(obs, target)
+    assert count > 0 and not np.array_equal(masked[2, 2], obs[2, 2])
+    np.testing.assert_array_equal(obs, before)
+    if target == "red":
+        np.testing.assert_array_equal(masked[62, 32], obs[62, 32])
+    if target == "all_chroma":
+        np.testing.assert_allclose(masked[..., 0], masked[..., 2])
+    unchanged, count = mask_observation(obs, "none")
+    np.testing.assert_array_equal(unchanged, obs)
+    assert count == 0
+    with pytest.raises(ValueError):
+        mask_observation(obs, "invalid")
+
+
+@pytest.mark.parametrize("factory", [_make_discrete_twohot_checkpoint, _make_gaussian_mse_checkpoint])
+def test_sampled_branches_and_legacy_mask(tmp_path, factory):
+    engine = DreamInspectorEngine(factory(tmp_path), device="cpu", horizon=3)
+    try:
+        rng = torch.get_rng_state().clone()
+        first = engine.snapshot(erase_goal=True)
+        second = engine.snapshot(mask_target="green")
+        assert first == second
+        assert torch.equal(rng, torch.get_rng_state())
+        dream = first["normal"]["dream"]
+        assert len(dream["sampled_branches"]) == 3
+        assert len({b["seed"] for b in dream["sampled_branches"]}) == 3
+        assert len(dream["divergence"]) == 3
+        for branch in dream["sampled_branches"]:
+            assert len(branch["steps"]) == 3
+            for step in branch["steps"]:
+                _assert_valid_png_b64(step["frame_png"])
+        assert any(d["pixel_std"] > 0 for d in dream["divergence"])
+        assert all(math.isfinite(d[k]) for d in dream["divergence"]
+                   for k in ("pixel_std", "reward_std", "v_task_std"))
+        engine.step(0, return_snapshot=False)
+        assert engine.snapshot()["normal"]["dream"]["sampled_branches"][0]["seed"] != dream["sampled_branches"][0]["seed"]
+    finally:
+        engine.close()
+
+
+def test_mask_http_api(tmp_path):
+    engine = DreamInspectorEngine(_make_gaussian_mse_checkpoint(tmp_path), device="cpu", horizon=1)
+    server = create_inspector_server(engine, port=0, quiet=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        status, _, raw = _http_request(base + "/api/state?mask=yellow")
+        assert status == 200 and json.loads(raw)["counterfactual"]["mask_target"] == "yellow"
+        for target, expected in (("yellow", 200), ("bogus", 400), ([], 400), ("none", 200)):
+            status, _, raw = _http_request(base + "/api/counterfactual", method="POST",
+                body=json.dumps({"mask_target": target}).encode(), headers={"Content-Type": "application/json"})
+            assert status == expected
+        assert _http_request(base + "/api/state?mask=bogus")[0] == 400
+        status, _, raw = _http_request(base + "/api/state?erase_goal=1")
+        assert status == 200 and json.loads(raw)["counterfactual"]["mask_target"] == "green"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()
+def test_sampled_ui_render_and_mask_deep_link(tmp_path):
+    import subprocess
+    from minidreamer.inspector.ui import render_inspector_html
+    engine = DreamInspectorEngine(_make_gaussian_mse_checkpoint(tmp_path), device="cpu", horizon=2)
+    try:
+        dream = engine.snapshot()["normal"]["dream"]
+    finally:
+        engine.close()
+    script = re.findall(r"<script>(.*?)</script>", render_inspector_html(), re.S)[0]
+    script = script.replace("// ---------- EVENT WIRING ----------", """
+      globalThis.draw = renderDreamPanel;
+      globalThis.inspectState = state;
+      return;
+    """)
+    harness = """
+const vm = require('vm'), fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const elements = new Map();
+const element = id => {
+  if (!elements.has(id)) elements.set(id, {textContent:'null', innerHTML:'', style:{},
+    classList:{toggle() {}, add() {}, remove() {}}, removeAttribute() {}, addEventListener() {}, appendChild() {}});
+  return elements.get(id);
+};
+const context = {console, URLSearchParams,
+  window:{location:{search:'?mask=yellow', hash:''}},
+  document:{getElementById:element, createElement:()=>element(Symbol())}};
+vm.createContext(context); vm.runInContext(input.script, context);
+if (context.inspectState.maskTarget !== 'yellow') throw Error('mask deep link');
+for (let i=-1;i<3;i++) { context.inspectState.dreamMode=i; context.draw(input.dream, null); }
+delete input.dream.sampled_branches; delete input.dream.divergence;
+context.draw(input.dream, null);
+if (!element('branch-strip').textContent.includes('unavailable')) throw Error('legacy fallback');
+"""
+    subprocess.run(["node", "-e", harness], input=json.dumps({"script": script, "dream": dream}),
+                   text=True, capture_output=True, check=True)
+
+
+def test_doorkey_export_colour_targets(tmp_path):
+    from minidreamer.inspector.exporter import record_episode_for_export
+    engine = DreamInspectorEngine(_make_gaussian_mse_checkpoint(tmp_path),
+        env_id="MiniGrid-DoorKey-6x6-v0", device="cpu", horizon=1)
+    try:
+        episode = record_episode_for_export(engine, seed=0, max_steps=1, horizon=1)
+        targets = [s.get("counterfactuals", {}) for s in episode["steps"]]
+        assert any("yellow" in t for t in targets)
+        for target in targets:
+            for name, cf in target.items():
+                assert name in ("green", "yellow") and cf["pixels_painted"] > 0
+    finally:
+        engine.close()

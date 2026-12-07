@@ -77,3 +77,59 @@ def test_published_demo_integrity(tmp_path):
     js = tmp_path / "demo.js"
     js.write_text("\n".join(scripts))
     subprocess.run(["node", "--check", str(js)], check=True)
+def test_doorkey_config_bootstrap_and_two_updates(tmp_path):
+    import copy
+    import numpy as np
+    import torch
+    from minidreamer.config import load_config
+    from minidreamer.envs.make_env import make_env_from_config
+    from minidreamer.data.collect_random import collect_bootstrap_dataset
+    from minidreamer.models.world_model import WorldModel
+    from minidreamer.models.actor_critic import DreamerActorCritic
+    from train_dreamer import train_dreamer_updates
+
+    root = Path(__file__).resolve().parents[1]
+    base = load_config(root / "configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml")
+    config = load_config(root / "configs/dreamer/doorkey_6x6_exp5b2_zero_retune.yaml")
+    expected = copy.deepcopy(base)
+    expected["project"]["name"] = config["project"]["name"]
+    expected["env"]["id"] = config["env"]["id"]
+    expected["collection"]["bootstrap_fallback_policy"] = "random"
+    assert config == expected
+    env = make_env_from_config(config, seed=0)
+    try:
+        assert env.unwrapped.max_steps == 360 and env.action_space.n == 7
+        env.reset(seed=0)
+        for action in (3, 5):
+            obs, *_ = env.step(action)
+            assert obs.shape == (64, 64, 3)
+    finally:
+        env.close()
+    # Tiny smoke changes only a local copy; the pre-registration stays untouched.
+    config["model"].update(embedding_dim=16, deter_dim=16, hidden_dim=16, stoch_categories=4, stoch_classes=4)
+    config["actor_critic"].update(hidden_dim=16, horizon=3, imagine_batch_size=4)
+    config["replay"].update(batch_size=2, sequence_length=3)
+    config["exploration"]["enabled"] = False
+    config["collection"].update(bootstrap_env_steps=0, bootstrap_env_step_cap=1, bootstrap_success_threshold=100)
+    replay, summary = collect_bootstrap_dataset(config)
+    actions = np.concatenate([ep.actions for ep in replay.episodes.values()])
+    assert 3 in actions and 5 in actions
+    assert summary["restricted_random_fallback"]["env_steps"] > 0
+    wm = WorldModel.from_config(config, 7)
+    ac = DreamerActorCritic.from_config(config, 7)
+    rows = train_dreamer_updates(wm, ac, replay, torch.optim.Adam(wm.parameters()),
+        torch.optim.Adam(ac.actor.parameters()), torch.optim.Adam(ac.critic.parameters()),
+        config, 2, torch.device("cpu"), np.random.default_rng(42))
+    assert len(rows) == 2
+    assert all(np.isfinite(v) for row in rows for v in row.values())
+
+
+def test_doorkey_evaluation_progress(tmp_path):
+    from minidreamer.evaluation import evaluate_dreamer_checkpoint
+    result = evaluate_dreamer_checkpoint(_make_discrete_twohot_checkpoint(tmp_path),
+        env_id="MiniGrid-DoorKey-6x6-v0", episodes=1, mode="greedy", device="cpu")
+    assert result["protocol"]["max_steps"] == 360
+    metrics = result["metrics"]["greedy"]
+    for key in ("key_picked_rate", "door_opened_rate"):
+        assert 0 <= metrics[key] <= 1
+    assert isinstance(metrics["task_critic_V"], float)

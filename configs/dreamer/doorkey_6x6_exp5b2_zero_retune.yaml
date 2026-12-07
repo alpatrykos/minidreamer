@@ -1,0 +1,9 @@
+extends: fourrooms_dreamer_exp5b2_dreamerv3.yaml
+project:
+  name: minidreamer-doorkey6x6-exp5b2-zero-retune
+env:
+  id: MiniGrid-DoorKey-6x6-v0
+collection:
+  # Sole mechanics change: the FourRooms 3-action fallback disables pickup and
+  # toggle, making DoorKey unsolvable during fallback bootstrap collection.
+  bootstrap_fallback_policy: random

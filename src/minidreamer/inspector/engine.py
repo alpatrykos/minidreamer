@@ -36,6 +36,42 @@ STANDARD_MINIGRID_ACTIONS: tuple[str, ...] = (
 GREEN_EXCESS_THRESHOLD = 0.25
 GREEN_MIN_PIXELS = 20
 
+MASK_TARGETS = ("none", "green", "yellow", "red", "blue", "all_chroma")
+
+
+def validate_mask(target: str) -> str:
+    if not isinstance(target, str) or target not in MASK_TARGETS:
+        raise ValueError(f"Invalid mask_target {target!r}; expected {MASK_TARGETS}")
+    return target
+
+
+def mask_observation(obs: np.ndarray, target: str) -> tuple[np.ndarray, int]:
+    """Colour intervention on normalized ego RGB; preserve the legacy green edit."""
+    validate_mask(target)
+    if target == "green":
+        # Retain the historical 0.25 threshold and G := R edit exactly, including
+        # antialiased edge pixels, for existing FourRooms counterfactual evidence.
+        return _paint_green_goal_gray(obs, excess_threshold=GREEN_EXCESS_THRESHOLD)
+    out = obs.copy()
+    r, g, b = obs[..., 0], obs[..., 1], obs[..., 2]
+    if target == "none":
+        return out, 0
+    if target == "all_chroma":
+        out[:] = obs.mean(axis=-1, keepdims=True)
+        return out, int(np.count_nonzero(np.any(out != obs, axis=-1)))
+    if target == "yellow":
+        selected = (r > .45) & (g > .45) & (b < .35) & (np.minimum(r, g) - b > .2)
+    elif target == "red":
+        selected = (r > .45) & (r - b > .25)
+        # MiniGrid's ego agent occupies the bottom central cell of its 7x7 view.
+        height, width = selected.shape
+        selected[height * 6 // 7:, width * 3 // 7:(width * 4 + 6) // 7] = False
+    else:
+        selected = (b > .45) & (b - r > .15)
+    gray = b if target in ("yellow", "red") else obs.mean(axis=-1)
+    out[selected] = gray[selected, None]
+    return out, int(selected.sum())
+
 
 def encode_rgb_png_base64(
     image: np.ndarray,
@@ -555,11 +591,14 @@ class DreamInspectorEngine:
         *,
         policy: str = "greedy",
         erase_goal: bool = False,
+        mask_target: str | None = None,
         horizon: int | None = None,
         return_snapshot: bool = True,
     ) -> dict[str, Any] | None:
         if self.done:
             raise RuntimeError("Episode is already done; call reset() before stepping again.")
+        if mask_target is not None:
+            validate_mask(mask_target)
 
         if isinstance(action, bool):
             raise ValueError("action must be an integer action ID or policy string, not bool.")
@@ -598,7 +637,7 @@ class DreamInspectorEngine:
         self._record_history_entry()
         if not return_snapshot:
             return None
-        return self.snapshot(erase_goal=erase_goal, policy=policy, horizon=horizon)
+        return self.snapshot(erase_goal=erase_goal, mask_target=mask_target, policy=policy, horizon=horizon)
 
     def _imagine_dream(
         self,
@@ -607,6 +646,8 @@ class DreamInspectorEngine:
         policy: str,
         horizon: int,
         quantize_colors: int | None = None,
+        sample: bool = False,
+        decoded_frames: list | None = None,
     ) -> dict[str, Any]:
         actor_ac, deterministic = self._select_actor(policy)
         # Use a local deterministic generator seeded by step so normal vs. counterfactual dreams
@@ -635,7 +676,7 @@ class DreamInspectorEngine:
                 act_prob = float(probs[act_id].item())
 
                 act_t = torch.tensor([act_id], dtype=torch.long, device=self.device)
-                next_state, _ = self.world_model.rssm.imagine(cur_state, act_t, sample=False)
+                next_state, _ = self.world_model.rssm.imagine(cur_state, act_t, sample=sample)
                 next_feat = next_state.features()
                 r_hat = float(self.world_model.reward_head(next_feat).squeeze().item())
                 p_done = float(torch.sigmoid(self.world_model.done_head(next_feat).squeeze()).item())
@@ -652,6 +693,8 @@ class DreamInspectorEngine:
                         .numpy()
                     )
                     frame_png = encode_rgb_png_base64(decoded, quantize_colors=quantize_colors)
+                    if decoded_frames is not None:
+                        decoded_frames.append(decoded)
 
                 discounted_return += (self.discount ** (h - 1)) * alive * r_hat
                 alive *= max(0.0, 1.0 - p_done)
@@ -682,6 +725,32 @@ class DreamInspectorEngine:
             "peak_done_prob": round(float(max(done_probs)), 5) if done_probs else 0.0,
             "cumulative_discounted_reward": round(float(discounted_return), 5),
         }
+
+    def _sampled_dreams(self, state, *, policy, horizon, quantize_colors):
+        branches, frames = [], []
+        for index in range(3):
+            seed = (self.seed * 1000003 + self.step_idx * 1009 + index * 97 + 31) % (2**63 - 1)
+            decoded = []
+            device_type = self.device.type
+            devices = [] if device_type == "cpu" else [self.device.index or 0]
+            with torch.random.fork_rng(devices=devices, device_type=device_type):
+                torch.random.default_generator.manual_seed(seed)
+                if device_type == "cuda":
+                    torch.cuda.default_generators[devices[0]].manual_seed(seed)
+                elif device_type == "mps":
+                    torch.mps.manual_seed(seed)
+                branch = self._imagine_dream(state.detach(), policy=policy, horizon=horizon,
+                    quantize_colors=quantize_colors, sample=True, decoded_frames=decoded)
+            branch.update(branch_index=index, seed=seed)
+            branches.append(branch)
+            frames.append(decoded)
+        divergence = []
+        for h in range(horizon):
+            divergence.append({"h": h + 1,
+                "pixel_std": float(np.std([f[h] for f in frames], axis=0).mean()) if frames[0] else None,
+                "reward_std": float(np.std([b["steps"][h]["reward"] for b in branches])),
+                "v_task_std": float(np.std([b["steps"][h]["v_task"] for b in branches]))})
+        return branches, divergence
 
     def _inspect_branch(
         self,
@@ -737,6 +806,9 @@ class DreamInspectorEngine:
             if include_dream
             else None
         )
+        if dream is not None:
+            dream["sampled_branches"], dream["divergence"] = self._sampled_dreams(
+                state, policy=policy, horizon=horizon, quantize_colors=quantize_colors)
         return {
             "obs_png": encode_rgb_png_base64(obs_hwc),
             "recon_png": recon_png,
@@ -762,15 +834,14 @@ class DreamInspectorEngine:
         include_bin_arrays: bool = True,
         quantize_colors: int | None = None,
         normal_branch: dict[str, Any] | None = None,
+        mask_target: str = "green",
     ) -> dict[str, Any]:
-        """Fork posterior from (prev_state, prev_action) with green goal pixels painted gray (G := R)."""
+        """Fork the posterior from its preceding state using a masked observation."""
         resolved_horizon = self.default_horizon if horizon is None else int(horizon)
         if resolved_horizon < 1 or resolved_horizon > 30:
             raise ValueError(f"horizon must be in [1, 30], got {resolved_horizon}.")
 
-        erased_obs, pixels_painted = _paint_green_goal_gray(
-            self.current_obs, excess_threshold=GREEN_EXCESS_THRESHOLD
-        )
+        erased_obs, pixels_painted = mask_observation(self.current_obs, mask_target)
         with torch.no_grad():
             if self.prev_state is None or self.prev_action is None:
                 base_state = self.world_model.initial_state(1)
@@ -823,6 +894,7 @@ class DreamInspectorEngine:
 
         return {
             "pixels_painted": int(pixels_painted),
+            "mask_target": mask_target,
             "branch": cf_branch,
             "delta": delta,
         }
@@ -831,6 +903,7 @@ class DreamInspectorEngine:
         self,
         *,
         erase_goal: bool = False,
+        mask_target: str | None = None,
         policy: str = "greedy",
         horizon: int | None = None,
         include_dream: bool = True,
@@ -839,6 +912,7 @@ class DreamInspectorEngine:
         include_metadata: bool = True,
         quantize_colors: int | None = None,
     ) -> dict[str, Any]:
+        mask_target = validate_mask(mask_target if mask_target is not None else ("green" if erase_goal else "none"))
         resolved_horizon = self.default_horizon if horizon is None else int(horizon)
         if resolved_horizon < 1 or resolved_horizon > 30:
             raise ValueError(f"horizon must be in [1, 30], got {resolved_horizon}.")
@@ -862,8 +936,9 @@ class DreamInspectorEngine:
                 include_bin_arrays=include_bin_arrays,
                 quantize_colors=quantize_colors,
                 normal_branch=normal_branch,
+                mask_target=mask_target,
             )
-            if erase_goal
+            if mask_target != "none"
             else None
         )
 
@@ -886,7 +961,8 @@ class DreamInspectorEngine:
             "goal_visible": bool(goal_info["goal_visible"]),
             "green_pixel_count": int(goal_info["green_pixel_count"]),
             "policy": policy,
-            "erase_goal": bool(erase_goal),
+            "erase_goal": mask_target != "none",
+            "mask_target": mask_target,
             "horizon": resolved_horizon,
             "top_down_png": self._render_top_down_png(),
             **self._agent_pose(),

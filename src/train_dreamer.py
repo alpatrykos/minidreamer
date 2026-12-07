@@ -321,10 +321,13 @@ def evaluate_actor_critic(
     entropies: list[float] = []
     total_episode_ms: list[float] = []
     inference_episode_ms: list[float] = []
+    doorkey = "DoorKey" in (config.get("env") or {}).get("id", "")
+    key_flags, door_flags, task_values = [], [], []
 
     with torch.no_grad():
         for episode_idx in range(num_episodes):
             obs, _ = env.reset(seed=seed + episode_idx)
+            key_picked = door_opened = False
             ep_start = time.perf_counter()
             ep_infer_sec = 0.0
 
@@ -341,6 +344,8 @@ def evaluate_actor_critic(
             while not (terminated or truncated):
                 t0 = time.perf_counter()
                 feat = state.features()
+                if doorkey:
+                    task_values.append(float(actor_critic.critic(feat).mean().item()))
                 dist = actor_critic.actor(feat)
                 if deterministic:
                     action = int(torch.argmax(dist.probs, dim=-1).item())
@@ -350,6 +355,10 @@ def evaluate_actor_critic(
                 ep_infer_sec += time.perf_counter() - t0
 
                 obs, reward, terminated, truncated, _ = env.step(action)
+                if doorkey:
+                    key_picked |= getattr(getattr(env.unwrapped, "carrying", None), "type", None) == "key"
+                    door_opened |= any(getattr(obj, "type", None) == "door" and obj.is_open
+                                       for obj in getattr(getattr(env.unwrapped, "grid", None), "grid", []))
                 if not goal_visible and _is_goal_visible_frame(obs):
                     goal_visible = True
                 action_counts[action] += 1
@@ -362,6 +371,8 @@ def evaluate_actor_critic(
                     ep_infer_sec += time.perf_counter() - t0
 
             ep_elapsed_sec = time.perf_counter() - ep_start
+            key_flags.append(key_picked)
+            door_flags.append(door_opened)
             ep_success = bool(terminated and total_return > 0.0)
             returns.append(total_return)
             lengths.append(length)
@@ -418,6 +429,10 @@ def evaluate_actor_critic(
         metrics[f"action_frequency_{action_idx}"] = (
             float(action_counts[action_idx] / total_actions) if total_actions > 0 else 0.0
         )
+    if doorkey:
+        metrics.update(key_picked_rate=float(np.mean(key_flags)),
+                       door_opened_rate=float(np.mean(door_flags)),
+                       task_critic_V=float(np.mean(task_values)) if task_values else 0.0)
     return metrics
 
 

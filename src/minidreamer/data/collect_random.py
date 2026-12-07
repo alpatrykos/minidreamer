@@ -118,6 +118,9 @@ def collect_bootstrap_dataset(
     seed: int | None = None,
 ) -> tuple[ReplayBuffer, dict[str, dict[str, int]]]:
     seed = config.get("project", {}).get("seed", 0) if seed is None else seed
+    fallback = config["collection"].get("bootstrap_fallback_policy", "restricted_random_3_actions")
+    if fallback not in ("restricted_random_3_actions", "random", "full_random", "none"):
+        raise ValueError(f"Unsupported bootstrap_fallback_policy: {fallback!r}")
     seed_everything(seed)
     env = make_env_from_config(config, seed=seed)
     replay = ReplayBuffer.from_config(config)
@@ -137,13 +140,13 @@ def collect_bootstrap_dataset(
             0,
             collection_cfg["bootstrap_env_step_cap"] - replay.env_steps,
         )
-        if remaining_budget > 0:
+        if remaining_budget > 0 and fallback != "none":
             fallback_stats = collect_random_steps(
                 env=env,
                 replay=replay,
                 num_steps=remaining_budget,
                 rng=rng,
-                restricted=True,
+                restricted=fallback == "restricted_random_3_actions",
                 stop_on_successes=collection_cfg["bootstrap_success_threshold"],
             )
 

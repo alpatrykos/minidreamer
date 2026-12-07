@@ -68,6 +68,9 @@ def evaluate_dreamer_checkpoint(
             "no_op_rate": sum(raw[f"action_frequency_{i}"] for i, name in enumerate(names)
                               if name in ("pickup", "drop", "toggle", "done")),
         }
+        for key in ("key_picked_rate", "door_opened_rate", "task_critic_V"):
+            if key in raw:
+                results[selected][key] = raw[key]
     return {"checkpoint": str(checkpoint), "metadata": payload.get("metadata", {}),
             "architecture": {"model": config["model"], "actor_critic": config["actor_critic"],
                              "action_dim": action_dim},
