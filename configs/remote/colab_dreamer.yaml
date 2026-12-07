@@ -1,0 +1,28 @@
+# Install/authenticate google-colab-cli separately before a live run.
+# Compute units are not USD: zero dollars means a wall-time-only budget.
+provider: colab
+remote:
+  python_bin: python3
+pod:
+  volume_mount_path: /content
+  name_prefix: minidreamer-colab
+training:
+  script: src/train_dreamer.py
+# Optional CLI settings: colab_bin, auth_mode (oauth2/adc), config_path.
+colab: {}
+fallback:
+  security_tier: SECURE
+  max_hourly_usd: 0.0
+  on_exhausted: abort
+  allow_cross_gpu_fallback: false
+  ladder:
+    - {gpu_type: L4, declared_hourly_usd: 0.0}
+    # Opt in with --allow-cross-gpu-fallback to try T4 when L4 is full.
+    - {gpu_type: T4, declared_hourly_usd: 0.0}
+budget:
+  max_wall_minutes: 150
+  max_run_usd: 0.0
+  sync_reserve_minutes: 15
+artifacts:
+  policy: essential
+  during_run_every_minutes: 10

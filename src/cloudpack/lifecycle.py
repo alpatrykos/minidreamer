@@ -131,8 +131,10 @@ class RunController:
         s = self.spec
         s.validate()
         if not offline:
-            self.public_key = read_public_key(s.ssh_public_key, required=True)
-            if self.transport is None:
+            if hasattr(self.provider, 'preflight_check'):
+                self.provider.preflight_check()
+            self.public_key = '' if self.provider.name == 'colab' else read_public_key(s.ssh_public_key, required=True)
+            if self.transport is None and not hasattr(self.provider, 'make_transport'):
                 require_private_key(s.ssh_private_key)
         archive = Path(directory) / 'snapshot.tar.gz'
         files = [f for f in list_snapshot_files(s.repo_root)
@@ -152,7 +154,8 @@ class RunController:
             if price is None:
                 price = rung.declared_hourly_usd if rung.declared_hourly_usd is not None else s.fallback.max_hourly_usd
             plan = s.budget.plan(hourly_usd=price, expected_minutes=s.pack.expected_minutes,
-                wall_time_factor=rung.wall_time_factor, balance_usd=balance, max_hourly_usd=s.fallback.max_hourly_usd)
+                wall_time_factor=rung.wall_time_factor, balance_usd=balance, max_hourly_usd=s.fallback.max_hourly_usd,
+                allow_zero_hourly=self.provider.name == 'colab')
             ladder.append(rung)
             plans.append(plan)
         runnable = [(r, p) for r, p in zip(ladder, plans) if not p.refusal]
@@ -242,7 +245,7 @@ class RunController:
                 actual_plan = plan if instance.hourly_usd is None else s.budget.plan(
                     hourly_usd=instance.hourly_usd, expected_minutes=s.pack.expected_minutes,
                     wall_time_factor=rung.wall_time_factor, balance_usd=plan.balance_usd,
-                    max_hourly_usd=s.fallback.max_hourly_usd)
+                    max_hourly_usd=s.fallback.max_hourly_usd, allow_zero_hourly=self.provider.name == 'colab')
                 if actual_plan.refusal:
                     if not self._destroy(instance):
                         return None
@@ -424,10 +427,13 @@ class RunController:
                     rung = self._provision(runnable)
                     if rung is not None:
                         self.event('CONNECT')
-                        endpoint = self.provider.wait_endpoint(self.instance.id, user=s.ssh_user, timeout_s=600, poll_s=5)
-                        if self.transport is None:
-                            from .transport.ssh import OpenSshTransport
-                            self.transport = OpenSshTransport(endpoint, s.ssh_private_key, run_dir=directory, host_key_mode=s.security.host_key_mode)
+                        if self.transport is None and hasattr(self.provider, 'make_transport'):
+                            self.transport = self.provider.make_transport(self.instance, s, directory)
+                        elif not hasattr(self.provider, 'make_transport'):
+                            endpoint = self.provider.wait_endpoint(self.instance.id, user=s.ssh_user, timeout_s=600, poll_s=5)
+                            if self.transport is None:
+                                from .transport.ssh import OpenSshTransport
+                                self.transport = OpenSshTransport(endpoint, s.ssh_private_key, run_dir=directory, host_key_mode=s.security.host_key_mode)
                         self.transport.wait_ready(timeout_s=600, poll_s=5)
                         self.event('UPLOAD')
                         self._upload(archive, directory, rung)

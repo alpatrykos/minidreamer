@@ -150,8 +150,8 @@ def utc_timestamp() -> str:
 def load_runpod_config(path: str | Path) -> dict[str, Any]:
     config = load_config(path)
     provider = config.get("provider")
-    if provider != "runpod":
-        raise ValueError(f"Remote config provider must be 'runpod', got {provider!r}.")
+    if provider not in ("runpod", "colab"):
+        raise ValueError(f"Remote config provider must be 'runpod' or 'colab', got {provider!r}.")
     return config
 
 
@@ -863,6 +863,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--max-run-usd', type=float)
     parser.add_argument('--assume-balance-usd', type=float)
     parser.add_argument('--allow-cross-gpu-fallback', action='store_true')
+    parser.add_argument("--provider", choices=("runpod", "colab"))
     parser.add_argument("--remote-config", type=Path, required=True, help="RunPod remote training config.")
     parser.add_argument("--config", type=Path, default=None, help="Training config from this repository.")
     modes = parser.add_mutually_exclusive_group()
@@ -894,6 +895,8 @@ def main() -> None:
     if args.engine == 'cloudpack':
         from .app import run
         raise SystemExit(run(args))
+    if args.provider == 'colab' or load_runpod_config(args.remote_config).get('provider') == 'colab':
+        parser.error('Colab requires --engine cloudpack')
     manifest = run_remote_training(args)
     if not args.dry_run:
         print(json.dumps({"status": manifest["status"], "output_dir": str(args.output_dir)}, sort_keys=True))

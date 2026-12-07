@@ -5,7 +5,7 @@ from .spec import BudgetPolicy, BudgetPlan
 
 
 def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
-         balance_usd=None, max_hourly_usd=None):
+         balance_usd=None, max_hourly_usd=None, allow_zero_hourly=False):
     policy.validate()
     def number(value, name, minimum=0):
         if type(value) not in (int, float) or not math.isfinite(value) or value < minimum:
@@ -18,9 +18,13 @@ def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
         if value is not None:
             number(value, name)
     balance = balance_usd if balance_usd is not None else policy.assumed_balance_usd
-    if type(hourly_usd) not in (int, float) or not math.isfinite(hourly_usd) or hourly_usd <= 0:
+    if type(hourly_usd) not in (int, float) or not math.isfinite(hourly_usd) or hourly_usd < 0:
         return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate')
-    ttl = min(policy.max_wall_minutes, policy.max_run_usd / hourly_usd * 60)
+    # Paid providers historically reject zero quotes. A zero-dollar policy or
+    # an explicitly free provider opts into wall-clock-only accounting.
+    if hourly_usd == 0 and not allow_zero_hourly and policy.max_run_usd != 0:
+        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate')
+    ttl = policy.max_wall_minutes if hourly_usd == 0 else min(policy.max_wall_minutes, policy.max_run_usd / hourly_usd * 60)
     stop = ttl - policy.sync_reserve_minutes
     worst = hourly_usd * ttl / 60
     expected = None if expected_minutes is None else hourly_usd * expected_minutes * wall_time_factor / 60
@@ -31,9 +35,9 @@ def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
         refusal = 'no job time after sync reserve'
     elif expected_minutes is not None and expected_minutes * wall_time_factor + policy.sync_reserve_minutes > ttl:
         refusal = 'expected duration exceeds TTL'
-    elif balance is None and policy.on_unknown_balance == 'abort':
+    elif worst > 0 and balance is None and policy.on_unknown_balance == 'abort':
         refusal = 'unknown balance'
-    elif balance is not None and balance - worst < policy.min_balance_reserve_usd:
+    elif worst > 0 and balance is not None and balance - worst < policy.min_balance_reserve_usd:
         refusal = 'insufficient balance reserve'
     return BudgetPlan(hourly_usd, ttl, max(0.0, stop), worst, expected, balance, refusal)
 

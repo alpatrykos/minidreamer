@@ -96,9 +96,9 @@ class Validated:
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
                 raise ValueError(f'{field.name} must be nonnegative')
         positive = ('gpu_count', 'container_disk_gb', 'volume_gb', 'wall_time_factor',
-                    'max_wall_minutes', 'max_run_usd', 'max_hourly_usd', 'timeout_seconds',
+                    'max_wall_minutes', 'timeout_seconds',
                     'estimate_safety_factor', 'retry_interval_seconds')
-        optional_positive = ('timeout_minutes', 'declared_hourly_usd', 'max_parallel', 'threads_per_job')
+        optional_positive = ('timeout_minutes', 'max_parallel', 'threads_per_job')
         for name in positive + optional_positive:
             value = getattr(self, name, None)
             if value is not None and value <= 0:
