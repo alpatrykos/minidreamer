@@ -5,7 +5,12 @@ from torch import nn
 
 
 def symlog(x: torch.Tensor) -> torch.Tensor:
-    return torch.where(x >= 0, torch.log1p(x.clamp_min(0)), -torch.log1p((-x).clamp_min(0)))
+    # Choose the sign before transforming, so the gradient at zero does not depend
+    # on the derivative of abs() or clamp_min() at the origin.
+    nonnegative = x >= 0
+    magnitude = torch.where(nonnegative, x, -x)
+    transformed = torch.log1p(magnitude)
+    return torch.where(nonnegative, transformed, -transformed)
 
 
 def symexp(
@@ -19,7 +24,10 @@ def symexp(
         raise ValueError("max_abs must be finite and positive.")
     safe_bound = min(max_abs, 80.0)  # Keep float32 exponentiation finite even for wider bins.
     value = x.float().clamp(-safe_bound, safe_bound)
-    result = torch.where(value >= 0, value.clamp_min(0).expm1(), -(-value).clamp_min(0).expm1())
+    nonnegative = value >= 0
+    magnitude = torch.where(nonnegative, value, -value)
+    transformed = magnitude.expm1()
+    result = torch.where(nonnegative, transformed, -transformed)
     # Casting to half must remain finite as well.
     limit = min(torch.finfo(out_dtype).max, torch.finfo(torch.float32).max)
     return result.clamp(-limit, limit).to(out_dtype)
