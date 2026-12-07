@@ -1,4 +1,6 @@
 """Google Colab CLI provider. All subprocesses are explicit argv, never shells."""
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -35,7 +37,17 @@ class ColabProvider:
     name = 'colab'
 
     def __init__(self, *, colab_bin='colab', auth_mode=None, config_path=None,
-                 ssh_private_key=None, redactor=None, runner=None):
+                 ssh_private_key=None, redactor=None, runner=None, allocation_timeout_s: float | None = None):
+        if allocation_timeout_s is not None:
+            try:
+                valid = (not isinstance(allocation_timeout_s, bool)
+                         and isinstance(allocation_timeout_s, (int, float))
+                         and math.isfinite(allocation_timeout_s) and allocation_timeout_s > 0)
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise InvalidRequest('allocation_timeout_s must be a positive finite number')
+        self.allocation_timeout_s = allocation_timeout_s
         self.prefix = command_prefix(colab_bin, auth_mode, config_path)
         self.colab_bin, self.auth_mode, self.config_path = colab_bin, auth_mode, config_path
         self.ssh_private_key = ssh_private_key
@@ -47,9 +59,15 @@ class ColabProvider:
         if self.default_runner and shutil.which(self.colab_bin) is None:
             raise ProviderError(INSTALL_HINT)
 
-    def _call(self, args):
+    def _call(self, args, *, allocation=False):
+        options = dict(shell=False, capture_output=True, text=True, timeout=600)
+        if allocation and self.allocation_timeout_s is not None:
+            # Round up so fractional positive limits remain valid for the CLI.
+            seconds = math.ceil(self.allocation_timeout_s)
+            options.update(env={**os.environ, 'COLAB_CLI_REQUEST_TIMEOUT': str(seconds)},
+                           timeout=seconds + 30)
         try:
-            result = self.runner(self.prefix + args, shell=False, capture_output=True, text=True, timeout=600)
+            result = self.runner(self.prefix + args, **options)
         except FileNotFoundError as error:
             raise ProviderError(INSTALL_HINT) from error
         except (OSError, subprocess.SubprocessError) as error:
@@ -57,8 +75,11 @@ class ColabProvider:
         if result.returncode:
             message = self.redactor.redact_text((result.stderr or '') + '\n' + (result.stdout or ''))
             lower = message.lower()
-            for kind, terms in ((AuthError, ('401', '403', 'auth', 'credential', 'login')),
-                                (CapacityUnavailable, ('quota', 'too many', 'unavailable', 'capacity', 'busy', 'exhausted')),
+            if any(term in lower for term in ('401', '403', 'auth', 'credential', 'login')):
+                raise AuthError(message)
+            if 'timed out' in lower or 'timeout' in lower:
+                raise ProviderError(message)
+            for kind, terms in ((CapacityUnavailable, ('quota', 'too many', 'unavailable', 'capacity', 'busy', 'exhausted')),
                                 (InvalidRequest, ('unsupported', 'invalid', 'bad parameter'))):
                 if any(term in lower for term in terms):
                     raise kind(message)
@@ -88,7 +109,28 @@ class ColabProvider:
         return args
 
     def create(self, request):
-        output = self._call(self.build_create_argv(request)[len(self.prefix):])
+        args = self.build_create_argv(request)[len(self.prefix):]
+        try:
+            output = self._call(args, allocation=True)
+        except AuthError:
+            raise
+        except ProviderError as error:
+            message = str(error).lower()
+            if not (isinstance(error.__cause__, subprocess.TimeoutExpired)
+                    or 'timed out' in message or 'timeout' in message):
+                raise
+            # A request timeout does not imply server-side allocation failed.
+            # Do not advance the ladder unless any matching runtime is removed.
+            try:
+                instances = self.list_instances(request.name)
+                if any(i.name == request.name and i.status not in ('exited', 'terminated')
+                       for i in instances):
+                    self.destroy(request.name)
+            except AuthError:
+                raise
+            except ProviderError as cleanup_error:
+                raise ProviderError('Colab allocation timeout cleanup failed: ' + str(cleanup_error)) from cleanup_error
+            raise CapacityUnavailable(str(error)) from error
         return Instance(request.name, request.name, 'running', request.rung.declared_hourly_usd,
                         {'output': self.redactor.redact_text(output)})
 

@@ -46,3 +46,24 @@ def test_colab_dry_run(tmp_path, monkeypatch, capsys, cross):
     assert report['pack']['setup'][0][0] == 'python3'
     assert report['train_script'] == 'src/train_dreamer.py'
     assert report['jobs'] and 'threads_per_job' in report
+
+
+@pytest.mark.parametrize('timeout', [None, 180, 0.5])
+def test_colab_allocation_timeout_yaml_wiring(tmp_path, monkeypatch, capsys, timeout):
+    from cloudpack.providers.colab import ColabProvider
+    from minidreamer.remote import runpod
+    config = runpod.load_runpod_config('configs/remote/colab_dreamer.yaml')
+    assert config['colab']['allocation_timeout_seconds'] == 180
+    config['colab'] = {} if timeout is None else {'allocation_timeout_seconds': timeout}
+    monkeypatch.setattr(runpod, 'load_runpod_config', lambda _: config)
+    original = ColabProvider.__init__
+    observed = []
+    def initialize(self, **kwargs):
+        observed.append(kwargs['allocation_timeout_s'])
+        original(self, **kwargs)
+    monkeypatch.setattr(ColabProvider, '__init__', initialize)
+    args = build_arg_parser().parse_args(['--remote-config', 'configs/remote/colab_dreamer.yaml',
+        '--config', 'configs/dreamer/fourrooms_dreamer.yaml', '--output-dir', str(tmp_path),
+        '--run-name', 'timeout-preview', '--dry-run'])
+    assert run(args) == 0
+    assert observed == [timeout]

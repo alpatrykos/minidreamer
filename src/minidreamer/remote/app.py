@@ -115,6 +115,7 @@ def run(args):
         from cloudpack.providers.colab import ColabProvider
         options = config.get('colab') or {}
         provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'), auth_mode=options.get('auth_mode'),
+            allocation_timeout_s=options.get('allocation_timeout_seconds'),
             config_path=options.get('config_path'), ssh_private_key=spec.provider_options.get('ssh_private_key'), redactor=secrets)
     else:
         provider = RunPodProvider(os.environ.get(args.api_key_env, ''), args.api_base, redactor=secrets)
