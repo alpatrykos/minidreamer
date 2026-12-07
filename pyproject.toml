@@ -7,7 +7,7 @@ name = "minidreamer"
 version = "0.1.0"
 description = "Compact PyTorch Dreamer-style world-model RL codebase for pixel-based MiniGrid with diagnostics and an interactive Dream Inspector"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.14"
 license = { file = "LICENSE" }
 authors = [{ name = "alpatrykos" }]
 dependencies = [

@@ -94,4 +94,4 @@ def test_dependency_cap_accepts_pod_torch():
     assert str(deps['stable-baselines3'].specifier) == '<2.9,>=2.3.0'
     assert deps['torch'].specifier.contains('2.8.0.dev20250319+cu128', prereleases=True)
     assert 'torchvision' not in deps
-    assert project['requires-python'] == '>=3.11,<3.13'
+    assert project['requires-python'] == '>=3.11,<3.14'
