@@ -48,33 +48,42 @@ def main(argv=None, *, provider=None, ledger=None):
             p.add_argument('--yes', action='store_true')
     args = parser.parse_args(argv)
     redactor = SecretRegistry([os.environ.get('RUNPOD_API_KEY', '')])
-    ledger = ledger or RunLedger(redactor=redactor)
-    if provider is None:
-        provider_name = getattr(args, 'provider', 'runpod')
-        options = {}
-        if args.command in ('plan', 'run'):
-            spec = load_spec(args.spec)
-            provider_name, options = spec.provider, spec.provider_options
-        if args.command == 'sync':
-            saved = json.loads(args.manifest.read_text())['spec']
-            provider_name = saved['provider']
-            options = saved.get('provider_options', {})
-        if provider_name == 'colab':
-            from .providers.colab import ColabProvider
-            provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'),
-                auth_mode=getattr(args, 'colab_auth', None) or options.get('auth_mode'),
-                config_path=getattr(args, 'colab_config', None) or options.get('config_path'),
-                ssh_private_key=options.get('ssh_private_key'), redactor=redactor)
-        else:
-            provider = RunPodProvider(os.environ.get('RUNPOD_API_KEY', ''), redactor=redactor)
     def output(value):
         print(json.dumps(redactor.redact_object(value), indent=2))
     try:
+        ledger = ledger or RunLedger(redactor=redactor)
+        if args.command in ('plan', 'run'):
+            spec = load_spec(args.spec)
+        if args.command == 'sync':
+            manifest = json.loads(args.manifest.read_text())
+        if provider is None:
+            provider_name = getattr(args, 'provider', 'runpod')
+            options = {}
+            if args.command in ('plan', 'run'):
+                provider_name, options = spec.provider, spec.provider_options
+            if args.command == 'sync':
+                saved = manifest['spec']
+                provider_name = saved['provider']
+                options = dict(saved.get('provider_options', {}))
+                # Manifests redact sensitive option names, including these
+                # non-credential settings. Never pass the placeholder to CLI.
+                if options.get('auth_mode') == '<redacted>':
+                    options['auth_mode'] = None
+                if options.get('ssh_private_key') == '<redacted>':
+                    options['ssh_private_key'] = manifest.get('identity_file')
+            if provider_name == 'colab':
+                from .providers.colab import ColabProvider
+                provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'),
+                    auth_mode=getattr(args, 'colab_auth', None) or options.get('auth_mode'),
+                    config_path=getattr(args, 'colab_config', None) or options.get('config_path'),
+                    ssh_private_key=options.get('ssh_private_key'), redactor=redactor)
+            else:
+                provider = RunPodProvider(os.environ.get('RUNPOD_API_KEY', ''), redactor=redactor)
         if args.command == 'status':
             output(json.loads((args.run_dir / 'remote_runpod_job.json').read_text()))
             return 0
         if args.command in ('plan', 'run'):
-            controller = RunController(load_spec(args.spec), provider, ledger=ledger, redactor=redactor)
+            controller = RunController(spec, provider, ledger=ledger, redactor=redactor)
             if args.command == 'run':
                 return controller.run().exit_code
             with tempfile.TemporaryDirectory() as directory:
@@ -86,7 +95,6 @@ def main(argv=None, *, provider=None, ledger=None):
             from .manifest import JsonManifestStore
             from .lifecycle import SupervisorClient
             from .transport.ssh import OpenSshTransport
-            manifest = json.loads(args.manifest.read_text())
             spec_data = dict(manifest['spec'])
             spec_data['ssh_private_key'] = manifest['identity_file']
             spec = RunSpec.from_mapping(spec_data)

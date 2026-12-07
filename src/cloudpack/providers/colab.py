@@ -25,7 +25,7 @@ def command_prefix(colab_bin, auth_mode, config_path):
     if auth_mode is not None:
         result += ['--auth', auth_mode]
     if config_path is not None:
-        if not str(config_path) or '\0' in str(config_path):
+        if not str(config_path) or '\0' in str(config_path) or str(config_path).startswith('-'):
             raise InvalidRequest('invalid Colab config_path')
         result += ['--config', str(config_path)]
     return result
@@ -139,7 +139,7 @@ class ColabProvider:
         try:
             self._call(['stop', '-s', session_name(instance_id)])
         except ProviderError as error:
-            if not any(term in str(error).lower() for term in ('not found', 'no such session', 'no active session')):
+            if isinstance(error, AuthError) or not any(term in str(error).lower() for term in ('not found', 'no such session', 'no active session')):
                 raise
 
     def wait_endpoint(self, instance_id, *, user, timeout_s, poll_s):

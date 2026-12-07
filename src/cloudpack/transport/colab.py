@@ -23,7 +23,7 @@ class ColabTransport:
         self.session = session_name(session)
         self.prefix = command_prefix(colab_bin, auth_mode, config_path)
         self.key = str(ssh_private_key) if ssh_private_key is not None else None
-        if self.key is not None and (not self.key or '\0' in self.key):
+        if self.key is not None and (not self.key or '\0' in self.key or self.key.startswith('-')):
             raise ValueError('invalid SSH key path')
         self.runner = runner or subprocess.run
 
@@ -57,15 +57,15 @@ class ColabTransport:
             raise ValueError('upload requires a regular file')
         absolute_path(remote_path)
         parent = str(PurePosixPath(remote_path).parent)
-        result = self.run(('mkdir', '-p', parent), timeout_s=timeout_s)
+        result = self.run(('mkdir', '-p', '--', parent), timeout_s=timeout_s)
         if result.returncode:
-            raise RuntimeError(result.stderr)
+            raise RuntimeError(result.stderr or result.stdout)
         result = self._call(['upload', '-s', self.session, str(local), remote_path], timeout_s)
         if result.returncode:
-            raise RuntimeError(result.stderr)
-        result = self.run(('chmod', '600', remote_path), timeout_s=timeout_s)
+            raise RuntimeError(result.stderr or result.stdout)
+        result = self.run(('chmod', '600', '--', remote_path), timeout_s=timeout_s)
         if result.returncode:
-            raise RuntimeError(result.stderr)
+            raise RuntimeError(result.stderr or result.stdout)
 
     def download(self, remote_root, local_root, *, files, compress=False, timeout_s=900):
         absolute_path(remote_root)
@@ -89,7 +89,7 @@ class ColabTransport:
                 result = self._call(['download', '-s', self.session,
                     remote_root.rstrip('/') + '/' + name, temporary], timeout_s)
                 if result.returncode:
-                    raise RuntimeError(result.stderr)
+                    raise RuntimeError(result.stderr or result.stdout)
                 if Path(temporary).is_symlink() or not Path(temporary).is_file():
                     raise ValueError('invalid downloaded file')
                 safe_target(name)

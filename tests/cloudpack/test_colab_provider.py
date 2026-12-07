@@ -125,8 +125,9 @@ def test_upload_download(tmp_path):
     source = tmp_path / 'source'
     source.write_text('abc')
     t.upload(source, '/content/out/file')
-    assert r.calls[0][-3:] == ['mkdir', '-p', '/content/out']
+    assert r.calls[0][-4:] == ['mkdir', '-p', '--', '/content/out']
     assert r.calls[1][-5:] == ['upload', '-s', 'test-one', str(source), '/content/out/file']
+    assert r.calls[2][-4:] == ['chmod', '600', '--', '/content/out/file']
     for path in ('relative', '/content/../evil', '/a\0'):
         with pytest.raises(ValueError):
             t.upload(source, path)
@@ -161,7 +162,8 @@ def test_zero_budget():
     assert BudgetPolicy(150, 10).plan(hourly_usd=1, expected_minutes=None).refusal == 'unknown balance'
 
 
-def test_controller_and_operator_commands(tmp_path):
+@pytest.mark.parametrize('auth_override', [None, 'oauth2'])
+def test_controller_and_operator_commands(tmp_path, monkeypatch, auth_override):
     from cloudpack.artifacts import builtin_policy
     from cloudpack.cli import main
     from cloudpack.lifecycle import RunController
@@ -178,7 +180,7 @@ def test_controller_and_operator_commands(tmp_path):
     def runner(argv, **kwargs):
         assert kwargs['shell'] is False
         calls.append(argv)
-        op = argv[1]
+        op = argv[3] if argv[1] == '--auth' else argv[1]
         output = ''
         if op == 'new':
             active.append('test-one')
@@ -195,11 +197,13 @@ def test_controller_and_operator_commands(tmp_path):
             else:
                 output = '{}'
         return subprocess.CompletedProcess(argv, 0, output, '')
-    p = ColabProvider(runner=runner)
-    spec = RunSpec('one', 'test', 'colab', {}, 'image', FallbackPolicy('SECURE', 0, (request().rung,)),
+    key = tmp_path / 'identity'
+    p = ColabProvider(auth_mode='adc', ssh_private_key=key, runner=runner)
+    spec = RunSpec('one', 'test', 'colab', {'auth_mode': 'adc', 'ssh_private_key': str(key)},
+        'image', FallbackPolicy('SECURE', 0, (request().rung,)),
         BudgetPolicy(150, 0), PackSpec((JobSpec('train', ('python3', '-c', 'print(1)')),)),
         replace(builtin_policy('minimal', classes=(ArtifactClass('telemetry', ('train.log',)),)), local_min_free_gb=0), SecurityPolicy(),
-        RemoteLayout('/content', '/content/run'), repo, tmp_path / 'out')
+        RemoteLayout('/content', '/content/run'), repo, tmp_path / 'out', ssh_private_key=key)
     ledger = RunLedger(tmp_path / 'ledger')
     c = RunController(spec, p, ledger=ledger, console=lambda _: None)
     result = c.run()
@@ -213,3 +217,87 @@ def test_controller_and_operator_commands(tmp_path):
     active.append('test-one')
     assert main(['reap', '--provider', 'colab', '--prefix', 'test', '--include-unledgered', '--yes'], provider=p, ledger=ledger) == 0
     assert not active
+
+    # Use the actual serialized manifest, including SecretRegistry redaction,
+    # and let the CLI construct its own provider and transport for recovery.
+    manifest_path = spec.local_output_dir / 'remote_runpod_job.json'
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest['spec']['provider_options'] == {'auth_mode': '<redacted>', 'ssh_private_key': '<redacted>'}
+    assert manifest['identity_file'] == str(key)
+    monkeypatch.setattr(subprocess, 'run', runner)
+    calls.clear()
+    args = ['sync', '--manifest', str(manifest_path)]
+    if auth_override:
+        args += ['--colab-auth', auth_override]
+    assert main(args, ledger=ledger) == 0
+    assert calls
+    for argv in calls:
+        assert '<redacted>' not in argv
+        assert argv[argv.index('-i') + 1] == str(key)
+        if auth_override:
+            assert argv[:3] == ['colab', '--auth', auth_override]
+        else:
+            assert '--auth' not in argv
+    assert json.loads(manifest_path.read_text())['sync_status'] == 'succeeded'
+
+
+@pytest.mark.parametrize('command,flag', [('plan', '--spec'), ('run', '--spec'), ('sync', '--manifest')])
+@pytest.mark.parametrize('content', [None, 'not json', '{}'])
+def test_cli_loading_errors_are_redacted_json(tmp_path, monkeypatch, capsys, command, flag, content):
+    from cloudpack.cli import main
+    secret = 'private-token-123'
+    monkeypatch.setenv('RUNPOD_API_KEY', secret)
+    path = tmp_path / secret
+    if content is not None:
+        path.write_text(content)
+    def no_subprocess(*args, **kwargs):
+        raise AssertionError('unexpected subprocess')
+    monkeypatch.setattr(subprocess, 'run', no_subprocess)
+    assert main([command, flag, str(path)]) == 3
+    captured = capsys.readouterr()
+    assert captured.err == ''
+    assert set(json.loads(captured.out)) == {'error'}
+    assert secret not in captured.out
+    if content is None:
+        assert '<redacted>' in captured.out
+
+
+def test_cli_provider_initialization_error_is_json(capsys):
+    from cloudpack.cli import main
+    assert main(['audit', '--provider', 'colab', '--prefix', 'test', '--colab-config=-unsafe']) == 3
+    captured = capsys.readouterr()
+    assert captured.err == ''
+    assert json.loads(captured.out) == {'error': 'invalid Colab config_path'}
+
+
+def test_destroy_does_not_hide_missing_credentials():
+    with pytest.raises(AuthError, match='Credentials not found'):
+        ColabProvider(runner=Runner('Credentials not found; run colab login', 1)).destroy('test-one')
+
+
+@pytest.mark.parametrize('path', ['-config', '--flag=value', Path('-file')])
+def test_reject_option_like_operator_paths(path):
+    with pytest.raises(InvalidRequest, match='config_path'):
+        ColabProvider(config_path=path, runner=Runner())
+    with pytest.raises(InvalidRequest, match='config_path'):
+        ColabTransport('test-one', config_path=path, runner=Runner())
+    with pytest.raises(ValueError, match='SSH key path'):
+        ColabTransport('test-one', ssh_private_key=path, runner=Runner())
+
+
+@pytest.mark.parametrize('operation', ['mkdir', 'upload', 'chmod', 'download'])
+def test_transfer_errors_include_stdout(tmp_path, operation):
+    def runner(argv, **kwargs):
+        assert kwargs['shell'] is False
+        failed = operation in argv
+        return subprocess.CompletedProcess(argv, int(failed), 'transfer failed on stdout' if failed else '', '')
+    transport = ColabTransport('test-one', runner=runner)
+    source = tmp_path / 'source'
+    source.write_text('data')
+    with pytest.raises(RuntimeError, match='transfer failed on stdout'):
+        if operation == 'download':
+            transport.download('/content', tmp_path / 'out', files=['log'])
+        else:
+            transport.upload(source, '/content/file')
+    if operation == 'download':
+        assert not list((tmp_path / 'out').iterdir())
