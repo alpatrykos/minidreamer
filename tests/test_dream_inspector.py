@@ -638,3 +638,170 @@ def test_heldout_summary_json_consistency() -> None:
             assert abs(wins["latest_greedy"][method][row["seed"]] - expected_win_pct) < 1e-6
 
 
+
+
+def _committed_replay():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "docs/index.html").read_text()
+    raw = re.search(r'<script id="minidreamer-replay-data" type="application/json">(.*?)</script>', html, re.S)[1]
+    return root, html, json.loads(raw)
+
+
+@pytest.mark.parametrize("source", ["src/minidreamer/inspector/ui.html", "docs/index.html"])
+@pytest.mark.parametrize("search,fragment,expected", [
+    ("?ep=108&step=29&h=8&erase=1", "", [0, 29, 8, True]),
+    ("", "#ep=106&step=48&h=999&erase=true", [2, 48, 15, False]),
+    ("", "#?ep=100&step=19&h=-8&erase=true", [1, 19, 1, True]),
+    ("?ep=1&step=999&h=999", "", [1, 25, 15, False]),
+    ("?ep=106&step=-1&h=0", "", [2, 0, 1, False]),
+    ("?ep=108&step=1&h=99&erase=1", "", [0, 1, 1, False]),
+    ("?ep=bogus&step=NaN&h=Infinity&erase=yes", "", [0, 0, 1, False]),
+    ("?ep=999&step=1.5&h=2e2&erase=TRUE", "", [0, 0, 1, False]),
+    ("?ep=9007199254740992&step=&h=%3Cscript%3E", "", [0, 0, 1, False]),
+    ("?ep=108&step=29", "#ep=106&step=48&h=2&erase=true", [0, 29, 2, True]),
+])
+def test_deep_link_replay_initialization(source, search, fragment, expected):
+    """Execute the actual page initialization with rendering stubbed, without a browser."""
+    import shutil
+    import subprocess
+    from minidreamer.inspector.ui import render_inspector_html
+
+    if not shutil.which("node"):
+        pytest.skip("Node is needed to execute inspector JavaScript")
+    root, html, bundle = _committed_replay()
+    if source.startswith("src/"):
+        html = render_inspector_html(mode="replay", embedded_data=bundle)
+    script = re.findall(r"<script>(.*?)</script>", html, re.S)[0]
+    script = script.replace("// ---------- EVENT WIRING ----------",
+                            "renderAll = () => {}; updateReplayControls = () => {};")
+    script = script.replace("})();", """globalThis.result = [
+      state.epIndex, state.stepIndex, state.dreamH, state.eraseGoal];})();""")
+    harness = """
+const fs = require('fs'), vm = require('vm');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const elements = new Map();
+const element = id => {
+  if (!elements.has(id)) elements.set(id, {
+    textContent: id === 'minidreamer-replay-data' ? JSON.stringify(input.bundle) : '',
+    style: {}, addEventListener() {}, appendChild() {}
+  });
+  return elements.get(id);
+};
+const context = { URLSearchParams, console,
+  window: {location: {search: input.search, hash: input.fragment}, addEventListener() {}},
+  document: {getElementById: element, createElement: () => element(Symbol())}
+};
+vm.createContext(context);
+vm.runInContext(input.script, context);
+process.stdout.write(JSON.stringify(context.result));
+"""
+    result = subprocess.run(["node", "-e", harness], input=json.dumps({
+        "script": script, "bundle": bundle, "search": search, "fragment": fragment,
+    }), text=True, capture_output=True, check=True)
+    assert json.loads(result.stdout) == expected
+
+
+def test_committed_deep_link_evidence_and_standalone_hygiene(tmp_path):
+    import shutil
+    import subprocess
+    from minidreamer.inspector.ui import render_inspector_html
+
+    _, html, bundle = _committed_replay()
+    assert [ep["seed"] for ep in bundle["episodes"]] == [108, 100, 106]
+    assert html == render_inspector_html(mode="replay", embedded_data=bundle)
+    assert len(html.encode()) <= 3_000_000
+    assert not re.search(r'(?:src|href)\s*=\s*["\']https?://', html, re.I)
+    win = bundle["episodes"][0]["steps"][29]
+    assert win["step"] == 29 and win["goal_visible"] is True
+    assert win["normal"]["v_task"] == pytest.approx(0.93655)
+    cf = win["counterfactual"]["branch"]
+    assert cf["v_task"] == pytest.approx(0.49643)
+    assert win["normal"]["dream"]["peak_reward"] > 0.9
+    assert abs(cf["dream"]["peak_reward"]) < 0.001
+    miss = bundle["episodes"][2]
+    assert not miss["success"] and not any(s["goal_visible"] for s in miss["steps"])
+    assert miss["steps"][48]["normal"]["dream"]
+    if shutil.which("node"):
+        js = tmp_path / "inspector.js"
+        js.write_text(re.findall(r"<script>(.*?)</script>", html, re.S)[0])
+        subprocess.run(["node", "--check", str(js)], check=True)
+
+
+@pytest.mark.parametrize("document", ["README.md", "docs/world_model_field_guide.md"])
+def test_reader_docs_relative_links_and_anchors(document):
+    from urllib.parse import unquote, urlsplit
+
+    root = Path(__file__).resolve().parents[1]
+    path = root / document
+    content = path.read_text()
+    for target in re.findall(r'!?\[[^\]]*\]\(([^\s)]+)\)', content):
+        url = urlsplit(target)
+        if url.scheme or url.netloc:
+            continue
+        dest = (path.parent / unquote(url.path)).resolve() if url.path else path
+        assert dest.is_file(), (document, target)
+        if url.fragment:
+            headings = re.findall(r"^#{1,6}\s+(.+)$", dest.read_text(), re.M)
+            anchors = {
+                re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+                for heading in headings
+            }
+            anchors.update(re.findall(r'<a\s+(?:id|name)=["\']([^"\']+)', dest.read_text()))
+            assert unquote(url.fragment) in anchors, (document, target)
+
+
+@pytest.mark.parametrize("query,reset_seed,erase", [
+    ("?ep=108&erase=true&h=999&step=29", 108, True),
+    ("?ep=2147483647&erase=1", 2147483647, True),
+    ("?ep=2147483648", None, False),
+    ("?ep=-1&erase=no", None, False),
+    ("?ep=1.5", None, False),
+])
+def test_live_deep_link_seed_and_erase(query, reset_seed, erase):
+    import shutil
+    import subprocess
+    from minidreamer.inspector.ui import render_inspector_html
+
+    if not shutil.which("node"):
+        pytest.skip("Node is needed to execute inspector JavaScript")
+    _, _, bundle = _committed_replay()
+    snapshot = bundle["episodes"][0]["steps"][29]
+    script = re.findall(r"<script>(.*?)</script>", render_inspector_html(), re.S)[0]
+    script = script.replace("// ---------- EVENT WIRING ----------", """
+      renderAll = () => {};
+      apiFetch = async (path, options) => {
+        globalThis.request = {path, body: options ? JSON.parse(options.body) : null};
+        return {...globalThis.snap, erase_goal: state.eraseGoal};
+      };
+    """)
+    script = script.replace("})();", "globalThis.inspectState = () => state;})();")
+    harness = """
+const fs = require('fs'), vm = require('vm');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const context = {URLSearchParams, console, snap: input.snapshot,
+  window: {location: {search: input.query, hash: ''}, addEventListener() {}},
+  document: {
+    getElementById: () => ({textContent: 'null', style: {}, addEventListener() {}}),
+    querySelectorAll: () => []
+  }};
+vm.createContext(context);
+vm.runInContext(input.script, context);
+setImmediate(() => {
+  const state = context.inspectState();
+  process.stdout.write(JSON.stringify({
+    request: context.request, erase: state.eraseGoal, h: state.dreamH
+  }));
+});
+"""
+    proc = subprocess.run(["node", "-e", harness], input=json.dumps({
+        "snapshot": snapshot, "script": script, "query": query,
+    }), text=True, capture_output=True, check=True)
+    result = json.loads(proc.stdout)
+    if reset_seed is None:
+        assert result["request"]["path"].startswith("/api/state?")
+    else:
+        assert result["request"]["path"] == "/api/reset"
+        assert result["request"]["body"]["seed"] == reset_seed
+        assert result["request"]["body"]["erase_goal"] == erase
+    assert result["erase"] == erase
+    assert result["h"] == (15 if "h=999" in query else 1)

@@ -852,6 +852,31 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Query parameters take precedence; fragments also work for local HTML files.
+  function readDeepLink(location) {
+    const query = new URLSearchParams(location.search);
+    const hash = new URLSearchParams(location.hash.replace(/^#\??/, ""));
+    const get = (key) => query.has(key) ? query.get(key) : hash.get(key);
+    const integer = (key) => {
+      const raw = get(key);
+      if (raw === null || !/^-?\d+$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) ? value : null;
+    };
+    return { ep: integer("ep"), step: integer("step"), h: integer("h"),
+      erase: get("erase") === "1" || get("erase") === "true" };
+  }
+
+  const deepLink = readDeepLink(window.location);
+
+  function applyDeepLinkView() {
+    const snap = state.snapshot;
+    const maxH = snap && snap.normal.dream ? snap.normal.dream.steps.length : 1;
+    state.dreamH = Math.max(1, Math.min(Math.max(1, maxH), deepLink.h ?? 1));
+    state.eraseGoal = deepLink.erase && Boolean(snap && snap.counterfactual);
+    renderAll();
+  }
+
   function showError(msg) {
     const el = $("error-banner");
     if (!msg) {
@@ -1626,7 +1651,10 @@
     document.querySelectorAll("#manual-actions button[data-act]").forEach((btn) => {
       btn.addEventListener("click", () => liveStep(Number(btn.getAttribute("data-act"))));
     });
-    liveLoadState();
+    state.eraseGoal = deepLink.erase;
+    const initialLoad = deepLink.ep !== null && deepLink.ep >= 0 && deepLink.ep <= 2147483647
+      ? liveReset(deepLink.ep) : liveLoadState();
+    initialLoad.then(applyDeepLinkView);
   } else {
     $("controls-replay").style.display = "flex";
     $("shortcuts-bar").innerHTML =
@@ -1663,7 +1691,12 @@
           }
         }
       });
-      loadReplayStep(0, 0);
+      const seedIndex = EMBEDDED.episodes.findIndex((ep) => ep.seed === deepLink.ep);
+      const epIndex = seedIndex >= 0 ? seedIndex
+        : (deepLink.ep !== null && deepLink.ep >= 0 && deepLink.ep < EMBEDDED.episodes.length ? deepLink.ep : 0);
+      loadReplayStep(epIndex, deepLink.step ?? 0);
+      $("ep-select").value = String(epIndex);
+      applyDeepLinkView();
     } else {
       showError("No episodes found in standalone replay bundle.");
     }
