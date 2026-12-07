@@ -128,10 +128,19 @@ def main(argv=None, *, provider=None, ledger=None):
                 if in_scope and not any(i.id == entry.instance_id or i.name == entry.instance_name for i in instances):
                     ledger.terminated(entry.run_id, entry.instance_id, verified=True)
             entries = ledger.open_entries()
-            output({'active_count': len(instances), 'instances': [dict(id=i.id, name=i.name,
+            report = {'active_count': len(instances), 'instances': [dict(id=i.id, name=i.name,
                 ledgered=any(e.provider == args.provider and (e.instance_id == i.id or e.instance_name == i.name) for e in entries)) for i in instances],
-                'open_ledger_count': len(entries)})
-            return 1 if instances else 0
+                'open_ledger_count': len(entries)}
+            usage = None
+            if hasattr(provider, 'get_usage'):
+                try:
+                    usage = provider.get_usage()
+                except Exception:
+                    pass  # Usage telemetry is optional; inventory remains authoritative.
+                report['usage'] = usage
+            output(report)
+            active_assignments = usage.get('active_assignments', 0) if isinstance(usage, dict) else 0
+            return 1 if instances or (isinstance(active_assignments, (int, float)) and active_assignments > 0) else 0
         for instance in instances:
             if not instance.name.startswith(args.prefix):
                 continue

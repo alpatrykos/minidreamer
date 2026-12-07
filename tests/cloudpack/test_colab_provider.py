@@ -28,7 +28,7 @@ def request(gpu='L4', **kwargs):
 
 @pytest.mark.parametrize('gpu', ['T4', 'L4', 'G4', 'A100', 'H100', 'CPU', 'nvidia t4', 'NVIDIA L4', 'NVIDIA A100', 'NVIDIA H100'])
 def test_create(gpu):
-    runner = Runner('created')
+    runner = Runner('')
     provider = ColabProvider(auth_mode='adc', config_path='/tmp/config', runner=runner)
     req = request(gpu, extra={'high_mem': True})
     expected = ['colab', '--auth', 'adc', '--config', '/tmp/config', 'new', '-s', 'test-one']
@@ -38,7 +38,7 @@ def test_create(gpu):
     assert provider.build_create_argv(req) == expected
     instance = provider.create(req)
     assert instance.id == instance.name == req.name and instance.hourly_usd == 0
-    assert runner.calls == [expected]
+    assert runner.calls == [provider.prefix + ['sessions'], expected]
     assert provider.quote(req.rung, '') == 0 and provider.get_balance() is None
 
 
@@ -54,8 +54,11 @@ def test_names(name):
     ('busy', CapacityUnavailable), ('exhausted', CapacityUnavailable), ('unsupported', InvalidRequest),
     ('invalid', InvalidRequest), ('bad parameter', InvalidRequest), ('other', ProviderError)])
 def test_errors(message, kind):
+    def runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0 if argv[1] == 'sessions' else 1,
+                                           '' if argv[1] == 'sessions' else message, '')
     with pytest.raises(kind):
-        ColabProvider(runner=Runner(message, 1)).create(request())
+        ColabProvider(runner=runner).create(request())
 
 
 def test_missing_binary_and_options():
@@ -79,6 +82,87 @@ ALLOCATION_TIMEOUT = ("[colab] Allocation request for L4 timed out. Run 'colab s
                       'to check if an assignment succeeded on the server, or set '
                       'COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait.')
 
+ORPHAN_ID = 'gpu-l4-s-ft-asso1b0-bsd2uegg1yr'
+ORPHAN = f'[?] {ORPHAN_ID} | Hardware: L4 | Shape: Standard | Variant: GPU'
+
+
+def test_unnamed_endpoint_identity_and_prefix_visibility():
+    runner = Runner(ORPHAN + '\n' + LINE.replace('test-one', 'minidreamer-colab-run') + '\n' + LINE)
+    provider = ColabProvider(runner=runner)
+    instances = provider.list_instances('minidreamer-colab')
+    assert [(i.id, i.name) for i in instances] == [
+        (ORPHAN_ID, '?'), ('minidreamer-colab-run', 'minidreamer-colab-run')]
+    assert instances[0].raw['endpoint'] == ORPHAN_ID
+    provider.destroy(instances[0].id)
+    assert runner.calls[-1] == ['colab', 'stop', '-s', ORPHAN_ID]
+
+
+@pytest.mark.parametrize('subprocess_timeout', [False, True])
+def test_timeout_removes_only_new_orphans(subprocess_timeout):
+    old = ORPHAN.replace(ORPHAN_ID, 'gpu-t4-old')
+    renamed = ORPHAN.replace(ORPHAN_ID, 'gpu-l4-existing')
+    calls = []
+    allocated = False
+    def runner(argv, **kwargs):
+        nonlocal allocated
+        calls.append(argv)
+        op = argv[1]
+        if op == 'new':
+            allocated = True
+            assert kwargs['env']['COLAB_CLI_ASSIGN_RETRIES'] == '0'
+            assert kwargs['env']['COLAB_CLI_REQUEST_TIMEOUT'] == '600'
+            assert kwargs['timeout'] == 660
+            if subprocess_timeout:
+                raise subprocess.TimeoutExpired(argv, 660)
+            return subprocess.CompletedProcess(argv, 1, '', ALLOCATION_TIMEOUT)
+        inventory = '\n'.join([old, renamed, ORPHAN, LINE]) if allocated else '\n'.join([
+            old, renamed.replace('[?]', '[unrelated]')])
+        return subprocess.CompletedProcess(argv, 0, inventory if op == 'sessions' else '', '')
+    with pytest.raises(CapacityUnavailable):
+        ColabProvider(runner=runner, allocation_timeout_s=600).create(request())
+    assert calls == [['colab', 'sessions'], ['colab', 'new', '-s', 'test-one', '--gpu', 'L4'],
+                     ['colab', 'sessions'], ['colab', 'stop', '-s', ORPHAN_ID],
+                     ['colab', 'stop', '-s', 'test-one']]
+
+
+@pytest.mark.parametrize('inventory,assignments,expected', [(ORPHAN, 1, 1), ('', 2, 1), ('', 0, 0)])
+def test_audit_cross_checks_usage(tmp_path, capsys, inventory, assignments, expected):
+    from cloudpack.cli import main
+    from cloudpack.manifest import RunLedger
+    def runner(argv, **kwargs):
+        output = inventory if argv[1] == 'sessions' else (
+            f'Current balance: 21.87 compute units\nUsage rate: 4.05/hr\nActive assignments: {assignments}')
+        return subprocess.CompletedProcess(argv, 0, output, '')
+    assert main(['audit', '--provider', 'colab', '--prefix', 'minidreamer-colab', '--json'],
+                provider=ColabProvider(runner=runner), ledger=RunLedger(tmp_path / 'ledger')) == expected
+    report = json.loads(capsys.readouterr().out)
+    assert report['usage']['active_assignments'] == assignments
+    assert report['active_count'] == bool(inventory)
+    if inventory:
+        assert report['instances'] == [dict(id=ORPHAN_ID, name='?', ledgered=False)]
+
+
+@pytest.mark.parametrize('include_unledgered', [False, True])
+def test_reap_preserves_unnamed_sessions(tmp_path, include_unledgered):
+    from cloudpack.cli import main
+    from cloudpack.manifest import RunLedger
+    runner = Runner(ORPHAN)
+    assert main(['reap', '--provider', 'colab', '--prefix', 'minidreamer-colab', '--yes'] +
+                (['--include-unledgered'] if include_unledgered else []),
+                provider=ColabProvider(runner=runner), ledger=RunLedger(tmp_path / 'ledger')) == 0
+    assert runner.calls == [['colab', 'sessions']]
+
+
+def test_audit_usage_is_best_effort(tmp_path, capsys):
+    from cloudpack.cli import main
+    from cloudpack.manifest import RunLedger
+    class UsageFailure(ColabProvider):
+        def get_usage(self):
+            raise ProviderError('usage unavailable')
+    assert main(['audit', '--provider', 'colab', '--prefix', 'minidreamer-colab', '--json'],
+                provider=UsageFailure(runner=Runner(ORPHAN)), ledger=RunLedger(tmp_path / 'ledger')) == 1
+    assert json.loads(capsys.readouterr().out)['usage'] is None
+
 
 @pytest.mark.parametrize('message', [ALLOCATION_TIMEOUT, 'TIMEOUT', 'TIMED OUT', None])
 @pytest.mark.parametrize('inventory,cleanup', [('', False), (LINE, True),
@@ -96,16 +180,22 @@ def test_allocation_timeout_reconciles_exact_session(message, inventory, cleanup
         return subprocess.CompletedProcess(argv, 0, inventory if argv[1] == 'sessions' else '', '')
     with pytest.raises(CapacityUnavailable):
         ColabProvider(runner=runner).create(request())
-    assert calls[1] == ['colab', 'sessions']
-    assert calls[2:] == ([['colab', 'stop', '-s', 'test-one']] if cleanup else [])
+    assert calls[0] == calls[2] == ['colab', 'sessions']
+    assert calls[3:] == ([['colab', 'stop', '-s', 'test-one']] if cleanup else [])
 
 
 @pytest.mark.parametrize('operation', ['sessions', 'stop'])
 @pytest.mark.parametrize('message,kind', [('Credentials not found; login required', AuthError),
     ('capacity unavailable', ProviderError), ('request timed out', ProviderError)])
 def test_allocation_cleanup_failure_blocks_fallback(operation, message, kind):
+    allocated = False
     def runner(argv, **kwargs):
+        nonlocal allocated
         op = argv[1]
+        if op == 'sessions' and not allocated:
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        if op == 'new':
+            allocated = True
         return subprocess.CompletedProcess(argv, int(op in ('new', operation)),
             LINE if op == 'sessions' and op != operation else '',
             ALLOCATION_TIMEOUT if op == 'new' else message if op == operation else '')
@@ -129,9 +219,10 @@ def test_invalid_allocation_timeout(value):
         ColabProvider(allocation_timeout_s=value)
 
 
-@pytest.mark.parametrize('value,seconds', [(180, 180), (0.1, 1), (180.5, 181), (None, None)])
+@pytest.mark.parametrize('value,seconds', [(180, 180), (0.1, 1), (180.5, 181), (None, 600)])
 def test_allocation_timeout_environment_is_scoped(value, seconds, monkeypatch):
     monkeypatch.setenv('COLAB_CLI_REQUEST_TIMEOUT', '999')
+    monkeypatch.setenv('COLAB_CLI_ASSIGN_RETRIES', '3')
     monkeypatch.setenv('COLAB_TEST_ENV', 'preserved')
     calls = []
     def runner(argv, **kwargs):
@@ -142,15 +233,14 @@ def test_allocation_timeout_environment_is_scoped(value, seconds, monkeypatch):
     p.list_instances()
     p.get('test-one')
     p.destroy('test-one')
-    if seconds is not None:
-        assert calls[0]['env']['COLAB_CLI_REQUEST_TIMEOUT'] == str(seconds)
-        assert calls[0]['env']['COLAB_TEST_ENV'] == 'preserved'
-        assert calls[0]['timeout'] == seconds + 30
-    else:
-        assert 'env' not in calls[0] and calls[0]['timeout'] == 600
-    assert all('env' not in call and call['timeout'] == 600 for call in calls[1:])
+    assert calls[1]['env']['COLAB_CLI_REQUEST_TIMEOUT'] == str(seconds)
+    assert calls[1]['env']['COLAB_CLI_ASSIGN_RETRIES'] == '0'
+    assert calls[1]['env']['COLAB_TEST_ENV'] == 'preserved'
+    assert calls[1]['timeout'] == seconds + 60
+    assert all('env' not in call and call['timeout'] == 600 for call in calls[:1] + calls[2:])
     import os
     assert os.environ['COLAB_CLI_REQUEST_TIMEOUT'] == '999'
+    assert os.environ['COLAB_CLI_ASSIGN_RETRIES'] == '3'
 
 
 @pytest.mark.parametrize('operation', ['destroy', 'list_instances', 'get'])
@@ -167,15 +257,18 @@ def test_nonallocation_timeouts_are_provider_errors(operation, message):
 
 
 def test_allocation_auth_timeout_never_falls_back():
+    def runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0 if argv[1] == 'sessions' else 1,
+                                           '' if argv[1] == 'sessions' else 'authentication timed out', '')
     with pytest.raises(AuthError):
-        ColabProvider(runner=Runner('authentication timed out', 1)).create(request())
+        ColabProvider(runner=runner).create(request())
 
 
 def test_inventory_usage_destroy():
     r = Runner(LINE + '\n[?] orphan | Hardware: T4 | Shape: x | Variant: y')
     p = ColabProvider(runner=r)
-    assert [i.id for i in p.list_instances()] == ['test-one', '?']
-    assert [i.id for i in p.list_instances('test-')] == ['test-one']
+    assert [i.id for i in p.list_instances()] == ['test-one', 'orphan']
+    assert [i.id for i in p.list_instances('test-')] == ['test-one', 'orphan']
     r.output = LINE + ' | Status: RUNNING'
     assert p.get('test-one').status == 'running'
     assert p.wait_endpoint('test-one', user='root', timeout_s=1, poll_s=0).host == '127.0.0.1'

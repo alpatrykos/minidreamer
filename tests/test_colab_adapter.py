@@ -53,7 +53,7 @@ def test_colab_allocation_timeout_yaml_wiring(tmp_path, monkeypatch, capsys, tim
     from cloudpack.providers.colab import ColabProvider
     from minidreamer.remote import runpod
     config = runpod.load_runpod_config('configs/remote/colab_dreamer.yaml')
-    assert config['colab']['allocation_timeout_seconds'] == 180
+    assert config['colab']['allocation_timeout_seconds'] == 600
     config['colab'] = {} if timeout is None else {'allocation_timeout_seconds': timeout}
     monkeypatch.setattr(runpod, 'load_runpod_config', lambda _: config)
     original = ColabProvider.__init__

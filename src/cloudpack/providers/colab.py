@@ -61,11 +61,12 @@ class ColabProvider:
 
     def _call(self, args, *, allocation=False):
         options = dict(shell=False, capture_output=True, text=True, timeout=600)
-        if allocation and self.allocation_timeout_s is not None:
+        if allocation:
             # Round up so fractional positive limits remain valid for the CLI.
-            seconds = math.ceil(self.allocation_timeout_s)
-            options.update(env={**os.environ, 'COLAB_CLI_REQUEST_TIMEOUT': str(seconds)},
-                           timeout=seconds + 30)
+            seconds = math.ceil(self.allocation_timeout_s if self.allocation_timeout_s is not None else 600)
+            options.update(env={**os.environ, 'COLAB_CLI_REQUEST_TIMEOUT': str(seconds),
+                                'COLAB_CLI_ASSIGN_RETRIES': '0'},
+                           timeout=seconds + 60)
         try:
             result = self.runner(self.prefix + args, **options)
         except FileNotFoundError as error:
@@ -110,6 +111,9 @@ class ColabProvider:
 
     def create(self, request):
         args = self.build_create_argv(request)[len(self.prefix):]
+        before = self.list_instances(None)
+        before_ids = {i.id for i in before}
+        before_endpoints = {i.raw.get('endpoint') or i.id for i in before}
         try:
             output = self._call(args, allocation=True)
         except AuthError:
@@ -122,10 +126,12 @@ class ColabProvider:
             # A request timeout does not imply server-side allocation failed.
             # Do not advance the ladder unless any matching runtime is removed.
             try:
-                instances = self.list_instances(request.name)
-                if any(i.name == request.name and i.status not in ('exited', 'terminated')
-                       for i in instances):
-                    self.destroy(request.name)
+                instances = self.list_instances(None)
+                for instance in instances:
+                    new_unnamed = (instance.name == '?' and instance.id not in before_ids
+                                   and (instance.raw.get('endpoint') or instance.id) not in before_endpoints)
+                    if (instance.name == request.name or new_unnamed) and instance.status not in ('exited', 'terminated'):
+                        self.destroy(instance.id)
             except AuthError:
                 raise
             except ProviderError as cleanup_error:
@@ -147,7 +153,7 @@ class ColabProvider:
                 session_name(name)
             status = (status or 'running').lower()
             status = status if status in ('pending', 'running', 'exited', 'terminated') else 'unknown'
-            instances.append(Instance(name, name, status, None, dict(endpoint=endpoint,
+            instances.append(Instance(endpoint if name == '?' else name, name, status, None, dict(endpoint=endpoint,
                 hardware=hardware, shape=shape, variant=variant)))
         return instances
 
@@ -158,7 +164,7 @@ class ColabProvider:
 
     def list_instances(self, name_prefix=None):
         return [i for i in self._parse(self._call(['sessions']))
-                if name_prefix is None or i.name.startswith(name_prefix)]
+                if name_prefix is None or i.name == '?' or i.name.startswith(name_prefix)]
 
     def get_usage(self):
         try:
