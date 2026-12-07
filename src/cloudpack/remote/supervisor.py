@@ -152,6 +152,7 @@ def argv_check(argv):
 
 def extract(snapshot, destination):
     destination.mkdir(parents=True, exist_ok=False)
+    destination.chmod(0o700)
     with tarfile.open(snapshot) as archive:
         members = archive.getmembers()
         for member in members:
@@ -160,12 +161,26 @@ def extract(snapshot, destination):
             if not (member.isfile() or member.isdir()):
                 raise ValueError('archive links and special files forbidden')
             contained(destination / name, destination)
+            member.mode = (member.mode & 0o777) | (0o700 if member.isdir() else 0o600)
+        # Create even implicit parents with owner access, independent of umask.
+        directories = set()
+        for member in members:
+            path = destination / member.name.rstrip('/')
+            if member.isdir():
+                directories.add(path)
+            directories.update(parent for parent in path.parents
+                               if parent != destination and parent.is_relative_to(destination))
+        for directory in sorted(directories, key=lambda path: len(path.parts)):
+            directory.mkdir(exist_ok=True)
+            directory.chmod(0o700)
         if sys.version_info >= (3, 12):
             archive.extractall(destination, members=members, filter='data')
         else:
-            for member in members:
-                member.mode = (member.mode & 0o777) | (0o700 if member.isdir() else 0o600)
             archive.extractall(destination, members=members)
+        # The data filter discards directory modes and changes file modes.
+        # Apply our scrubbed policy explicitly on every Python version.
+        for member in members:
+            (destination / member.name.rstrip('/')).chmod(member.mode)
 
 
 def scan(data):
