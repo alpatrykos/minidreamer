@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
+from typing import Sequence
 
 from minidreamer.config import load_config
 from minidreamer.data.replay_buffer import ReplayBuffer
@@ -15,6 +17,15 @@ from minidreamer.utils.common import write_json
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Evaluate MiniDreamer components.")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    dreamer = subparsers.add_parser("dreamer", help="Evaluate a standalone Dreamer task policy on held-out seeds.")
+    dreamer.add_argument("--checkpoint", type=Path, required=True)
+    dreamer.add_argument("--seed-start", type=int, default=100)
+    dreamer.add_argument("--episodes", type=int, default=200)
+    dreamer.add_argument("--mode", choices=("greedy", "stoch", "both"), default="both")
+    dreamer.add_argument("--env-id")
+    dreamer.add_argument("--device", choices=("cpu", "cuda", "mps", "auto"), default="cpu")
+    dreamer.add_argument("--torch-seed", type=int, default=0)
+    dreamer.add_argument("--json-out", type=Path)
 
     random_parser = subparsers.add_parser("random", help="Evaluate a random policy.")
     random_parser.add_argument("--config", type=Path, required=True)
@@ -43,9 +54,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = build_arg_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.command == "dreamer":
+        from minidreamer.evaluation import evaluate_dreamer_checkpoint
+        if (
+            args.episodes < 1 or args.seed_start < 0
+            or args.seed_start + args.episodes > 2**31
+            or not 0 <= args.torch_seed < 2**63
+        ):
+            parser.error("episodes must be positive; episode seeds must fit [0, 2**31-1] and torch-seed [0, 2**63-1]")
+        payload = evaluate_dreamer_checkpoint(
+            args.checkpoint, seed_start=args.seed_start, episodes=args.episodes,
+            mode=args.mode, env_id=args.env_id, device=args.device, torch_seed=args.torch_seed,
+        )
+        print(json.dumps(payload, indent=2, allow_nan=False))
+        for mode, metrics in payload["metrics"].items():
+            print(f"{mode}: {metrics['win_rate']:.1%} ({metrics['wins']}/{metrics['episodes']})")
+        if args.json_out is not None:
+            write_json(args.json_out, payload)
+        return
     config = load_config(args.config)
 
     if args.command == "random":

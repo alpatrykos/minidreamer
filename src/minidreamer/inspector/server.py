@@ -164,6 +164,22 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
         self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown route: {path}")
 
     def do_POST(self) -> None:  # noqa: N802
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            try:
+                parsed_origin = urlparse(origin)
+                allowed = (
+                    parsed_origin.scheme == "http"
+                    and parsed_origin.hostname in ("127.0.0.1", "localhost", "::1")
+                    and parsed_origin.username is None and parsed_origin.password is None
+                    and not parsed_origin.path and not parsed_origin.query and not parsed_origin.fragment
+                )
+                parsed_origin.port  # Reject malformed ports as well.
+            except ValueError:
+                allowed = False
+            if not allowed:
+                self._send_error_json(HTTPStatus.FORBIDDEN, "Origin must be an HTTP loopback origin.")
+                return
         parsed = urlparse(self.path)
         path = parsed.path
 

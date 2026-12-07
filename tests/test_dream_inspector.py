@@ -591,6 +591,29 @@ def test_cli_parser_rejects_out_of_range_horizon() -> None:
         parser.parse_args(["--checkpoint", "dummy.pt", "--horizon", "50"])
 
 
+def test_post_origin_guard(tmp_path):
+    engine = DreamInspectorEngine(_make_gaussian_mse_checkpoint(tmp_path), horizon=1)
+    server = create_inspector_server(engine, port=0, quiet=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/api/reset"
+    try:
+        for origin in ("https://evil.example", "null", "http://localhost.evil.example",
+                       "http://localhost@evil.example", "https://localhost", "http://[::1]:bad"):
+            status, _, body = _http_request(url, method="POST", body=b'{"seed": 108}', headers={"Origin": origin})
+            assert status == 403
+            assert "error" in json.loads(body)
+            assert engine.seed == 100
+        for origin in ("http://127.0.0.1", "http://localhost:8765", "http://[::1]", "http://[::1]:8765", None):
+            status, _, _ = _http_request(url, method="POST", body=b'{"seed": 108}', headers={"Origin": origin} if origin else {})
+            assert status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()
+
+
 def test_heldout_summary_json_consistency() -> None:
     summary_path = Path(__file__).resolve().parents[1] / "results" / "heldout_summary.json"
     assert summary_path.exists()

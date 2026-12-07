@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,71 @@ import torch.nn.functional as F
 from minidreamer.data.replay_buffer import Episode, ReplayBuffer
 from minidreamer.envs.make_env import make_env_from_config
 from minidreamer.models.world_model import WorldModel
+
+
+def evaluate_dreamer_checkpoint(
+    checkpoint: str | Path,
+    *,
+    seed_start: int = 100,
+    episodes: int = 200,
+    mode: str = "both",
+    env_id: str | None = None,
+    device: str = "cpu",
+    torch_seed: int = 0,
+) -> dict[str, Any]:
+    """Use the training evaluator's clean, deterministic-posterior protocol.
+
+    Rates are fractions; no_op_rate counts pickup/drop/toggle/done actions.
+    The environment's native time limit is retained (FourRooms: 100 steps).
+    """
+    from copy import deepcopy
+    from minidreamer.models.actor_critic import DreamerActorCritic
+    from minidreamer.serialization import load_checkpoint_payload
+    from minidreamer.utils.common import get_device
+    from minidreamer.envs.make_env import action_names_from_config
+    from train_dreamer import evaluate_actor_critic
+
+    if episodes < 1 or seed_start < 0 or seed_start + episodes > 2**31:
+        raise ValueError("Invalid episode count or seed range")
+    if mode not in ("greedy", "stoch", "both"):
+        raise ValueError("Invalid evaluation mode")
+    resolved_device = get_device(None if device == "auto" else device)
+    payload = load_checkpoint_payload(checkpoint, map_location=resolved_device)
+    config = deepcopy(payload["config"])
+    if env_id is not None:
+        config["env"]["id"] = env_id
+    env = make_env_from_config(config, seed=seed_start)
+    try:
+        action_dim = int(env.action_space.n)
+        max_steps = int(env.unwrapped.max_steps)
+    finally:
+        env.close()
+    model = WorldModel.from_config(config, action_dim=action_dim).to(resolved_device)
+    model.load_state_dict(payload["model_state"])
+    actor = DreamerActorCritic.from_config(config, action_dim=action_dim).to(resolved_device)
+    actor.load_state_dict(payload["actor_critic_state"])
+    names = action_names_from_config(config["env"]) or ("left", "right", "forward", "pickup", "drop", "toggle", "done")
+    results = {}
+    for selected in (("greedy", "stoch") if mode == "both" else (mode,)):
+        torch.manual_seed(torch_seed)
+        raw = evaluate_actor_critic(config, model, actor, episodes=episodes,
+                                    seed=seed_start, deterministic=selected == "greedy")
+        results[selected] = {
+            "win_rate": raw["success_count"] / episodes,
+            "wins": raw["success_count"], "episodes": episodes,
+            **{key: raw[key] for key in ("mean_return", "goal_visible_rate",
+               "success_given_goal_visible", "mean_episode_length")},
+            "no_op_rate": sum(raw[f"action_frequency_{i}"] for i, name in enumerate(names)
+                              if name in ("pickup", "drop", "toggle", "done")),
+        }
+    return {"checkpoint": str(checkpoint), "metadata": payload.get("metadata", {}),
+            "architecture": {"model": config["model"], "actor_critic": config["actor_critic"],
+                             "action_dim": action_dim},
+            "protocol": {"env_id": config["env"]["id"], "seed_start": seed_start,
+                         "episodes": episodes, "torch_seed": torch_seed,
+                         "device": str(resolved_device), "sample": False,
+                         "random_action_fraction": 0.0, "max_steps": max_steps,
+                         "policy": "task_actor_critic"}, "metrics": results}
 
 
 def evaluate_random_policy(config: dict, episodes: int | None = None, seed: int | None = None) -> dict[str, float]:

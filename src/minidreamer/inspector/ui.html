@@ -1638,7 +1638,7 @@
         const opt = document.createElement("option");
         opt.value = String(idx);
         const tag = ep.success ? "WIN" : (ep.ever_goal_visible ? "MISS (saw goal)" : "MISS (goal never visible)");
-        opt.textContent = "Seed " + ep.seed + " · " + tag + " · " + ep.length + " steps · R=" + fmtNum(ep.total_return, 3);
+        opt.textContent = (ep.name ? ep.name + " · " : "") + "Seed " + ep.seed + " · " + tag + " · " + ep.length + " steps · R=" + fmtNum(ep.total_return, 3);
         sel.appendChild(opt);
       });
       sel.addEventListener("change", (e) => {
