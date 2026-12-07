@@ -1,0 +1,8 @@
+extends: fourrooms_dreamer_exp5b2_dreamerv3.yaml
+project:
+  name: minidreamer-doorkey8x8-exp5b2-zero-retune
+env:
+  id: MiniGrid-DoorKey-8x8-v0
+collection:
+  # Sole env-mechanics change: enable pickup/toggle in bootstrap; all model, loss, replay, exploration, and actor-critic hyperparameters remain identical to Exp 5B-2.
+  bootstrap_fallback_policy: random

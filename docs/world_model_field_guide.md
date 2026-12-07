@@ -90,4 +90,4 @@ minidreamer-inspect --checkpoint dreamer_best.pt --seed 108
 minidreamer-evaluate dreamer --checkpoint dreamer_best.pt --seed-start 100 --episodes 200 --mode both
 ```
 
-The inspector shows one deterministic imagined future, not a distribution of possible outcomes. Use it to form a diagnosis, then test that diagnosis across episodes and training seeds.
+The inspector supports a deterministic rollout alongside Sampled #1–#3 diverging dream branches, plus selectable colour counterfactual masks (`green`, `yellow`, `red`, `blue`, `all_chroma`). These samples illustrate possible futures rather than a calibrated outcome distribution. Use them to form a diagnosis, then test it across episodes and training seeds.
