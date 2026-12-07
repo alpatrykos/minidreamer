@@ -496,3 +496,119 @@ def test_transfer_errors_include_stdout(tmp_path, operation):
             transport.upload(source, '/content/file')
     if operation == 'download':
         assert not list((tmp_path / 'out').iterdir())
+
+
+@pytest.mark.parametrize('floor,requested,expected', [
+    (90.0, 30, 90.0), (90.0, 300, 300.0), (150.0, 30, 150.0), (2, 1, 2.0)])
+def test_ssh_command_timeout_floor(floor, requested, expected):
+    calls = []
+    def runner(argv, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    transport = ColabTransport('test-one', runner=runner, min_command_timeout_s=floor)
+    transport.run(('chmod', '600', '/content/file'), timeout_s=requested)
+    assert calls[0]['timeout'] == expected
+    assert isinstance(calls[0]['timeout'], float)
+    assert ColabTransport('test-one').min_command_timeout_s == 90.0
+
+
+@pytest.mark.parametrize('value', [True, False, 0, -1, float('nan'), float('inf'),
+                                  -float('inf'), '90', None])
+def test_invalid_command_timeout_floor(value):
+    with pytest.raises(ValueError, match='positive finite'):
+        ColabTransport('test-one', min_command_timeout_s=value)
+
+
+def test_upload_caches_only_successful_parent_creation(tmp_path):
+    source = tmp_path / 'source'
+    source.write_text('data')
+    runner = Runner('mkdir denied', 1)
+    transport = ColabTransport('test-one', runner=runner)
+    with pytest.raises(RuntimeError, match='mkdir denied'):
+        transport.upload(source, '/content/run/first')
+    assert transport._created_dirs == set()
+    runner.code = 0
+    runner.calls.clear()
+    for path in ('/content/run/first', '/content/run/second', '/content/other/third'):
+        transport.upload(source, path)
+    assert [a[-1] for a in runner.calls if 'mkdir' in a] == ['/content/run', '/content/other']
+    assert len([a for a in runner.calls if 'upload' in a]) == 3
+    assert len([a for a in runner.calls if 'chmod' in a]) == 3
+    assert transport._created_dirs == {'/content/run', '/content/other'}
+
+
+@pytest.mark.parametrize('operation', ['mkdir', 'chmod', 'ready'])
+@pytest.mark.parametrize('failure', ['timeout', '429 Too Many Requests', 'Connection timed out',
+                                    'Connection closed', 'WebSocket failure'])
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+def test_internal_ssh_transient_retry(tmp_path, operation, failure, stream):
+    source = tmp_path / 'source'
+    source.write_text('data')
+    attempts, sleeps = [], []
+    def runner(argv, **kwargs):
+        assert kwargs['timeout'] == 90.0 if 'ssh' in argv else kwargs['timeout'] == 30
+        if (operation == 'ready' and 'python3' in argv) or operation in argv:
+            attempts.append(argv)
+            if len(attempts) == 1:
+                if failure == 'timeout':
+                    raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+                return subprocess.CompletedProcess(argv, 255,
+                    failure if stream == 'stdout' else '', failure if stream == 'stderr' else '')
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    transport = ColabTransport('test-one', runner=runner, sleep=sleeps.append)
+    if operation == 'ready':
+        transport.wait_ready(timeout_s=30, poll_s=2)
+    else:
+        transport.upload(source, '/content/run/file', timeout_s=30)
+    assert len(attempts) == 2
+    assert sleeps == [2.0]
+
+
+@pytest.mark.parametrize('operation', ['mkdir', 'chmod', 'ready', 'run', 'upload'])
+@pytest.mark.parametrize('failure,code,retry', [
+    ('timeout', None, True), ('429', 255, True), ('permission denied', 255, False),
+    ('429', 1, False), ('command failed', 1, False)])
+def test_ssh_retry_is_bounded_and_scoped(tmp_path, operation, failure, code, retry):
+    source = tmp_path / 'source'
+    source.write_text('data')
+    attempts, sleeps = [], []
+    def runner(argv, **kwargs):
+        target = ('start' if operation == 'run' else 'python3' if operation == 'ready' else operation)
+        if target in argv:
+            attempts.append(argv)
+            if code is None:
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            return subprocess.CompletedProcess(argv, code, '', failure)
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    transport = ColabTransport('test-one', runner=runner, sleep=sleeps.append)
+    if operation == 'run' and code is not None:
+        assert transport.run(('supervisor', 'start')).returncode == code
+    else:
+        error = RuntimeError if operation == 'ready' or code is not None else subprocess.TimeoutExpired
+        with pytest.raises(error):
+            if operation == 'run':
+                transport.run(('supervisor', 'start'))
+            elif operation == 'ready':
+                transport.wait_ready(timeout_s=30, poll_s=2)
+            else:
+                transport.upload(source, '/content/run/file')
+    should_retry = retry and operation not in ('run', 'upload')
+    assert len(attempts) == (2 if should_retry else 1)
+    assert sleeps == ([2.0] if should_retry else [])
+    if operation == 'mkdir':
+        assert transport._created_dirs == set()
+
+
+def test_readiness_does_not_retry_after_deadline(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr('cloudpack.transport.colab.time.monotonic', lambda: now[0])
+    calls, sleeps = [], []
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        now[0] += kwargs['timeout']
+        raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+    transport = ColabTransport('test-one', runner=runner, sleep=sleeps.append)
+    with pytest.raises(RuntimeError, match='Timed out waiting'):
+        transport.wait_ready(timeout_s=30)
+    assert len(calls) == 1
+    assert sleeps == [0]

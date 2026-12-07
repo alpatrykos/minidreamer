@@ -1,4 +1,5 @@
 """Explicit-argv Colab SSH and atomic file transfers."""
+import math
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -19,7 +20,15 @@ def absolute_path(value):
 
 class ColabTransport:
     def __init__(self, session, *, colab_bin='colab', auth_mode=None, config_path=None,
-                 ssh_private_key=None, runner=None):
+                 ssh_private_key=None, runner=None, min_command_timeout_s: float = 90.0,
+                 sleep=None):
+        if (isinstance(min_command_timeout_s, bool)
+                or not isinstance(min_command_timeout_s, (int, float))
+                or not math.isfinite(min_command_timeout_s) or min_command_timeout_s <= 0):
+            raise ValueError('min_command_timeout_s must be a positive finite number')
+        self.min_command_timeout_s = float(min_command_timeout_s)
+        self.sleep = sleep or time.sleep
+        self._created_dirs: set[str] = set()
         self.session = session_name(session)
         self.prefix = command_prefix(colab_bin, auth_mode, config_path)
         self.key = str(ssh_private_key) if ssh_private_key is not None else None
@@ -35,20 +44,50 @@ class ColabTransport:
                 or any(not isinstance(a, str) or '\0' in a for a in argv) or not argv[0]):
             raise ValueError('invalid argv')
         safe = ['env', '--', argv[0]] if len(argv) == 1 else list(argv)
+        # Every command opens a new HTTPS/WebSocket tunnel and SSH handshake.
+        effective_timeout = max(float(timeout_s), self.min_command_timeout_s)
         result = self._call(['ssh'] + (['-i', self.key] if self.key else [])
-                            + ['-s', self.session, '--'] + safe, timeout_s)
+                            + ['-s', self.session, '--'] + safe, effective_timeout)
         return CommandResult(result.returncode, result.stdout, result.stderr)
+
+    def _run_idempotent(self, argv, *, timeout_s):
+        """Retry one transient tunnel failure, only for safe internal commands."""
+        for attempt in range(2):
+            try:
+                result = self.run(argv, timeout_s=timeout_s)
+            except subprocess.TimeoutExpired:
+                if attempt:
+                    raise
+            else:
+                if attempt or not self._transient_ssh_failure(result):
+                    return result
+            self.sleep(2.0)
+
+    @staticmethod
+    def _transient_ssh_failure(result):
+        message = (result.stdout + '\n' + result.stderr).lower()
+        return result.returncode == 255 and any(
+            hint in message for hint in ('429', 'timed out', 'connection closed', 'websocket'))
 
     def wait_ready(self, *, timeout_s=600, poll_s=5):
         deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
+        # Permit one transient retry, respecting the readiness deadline between
+        # attempts. Each attempt still needs the minimum SSH handshake budget.
+        for attempt in range(2):
+            if time.monotonic() >= deadline:
+                break
             try:
-                if self.run(('python3', '-c', 'print("cloudpack-ready")'),
-                            timeout_s=min(20, max(.001, deadline - time.monotonic()))).returncode == 0:
+                result = self.run(('python3', '-c', 'print("cloudpack-ready")'),
+                                 timeout_s=min(20, max(.001, deadline - time.monotonic())))
+                if result.returncode == 0:
                     return
+                if not self._transient_ssh_failure(result):
+                    raise RuntimeError(result.stderr or result.stdout or 'Colab SSH readiness probe failed')
             except subprocess.TimeoutExpired:
                 pass
-            time.sleep(min(poll_s, max(0, deadline - time.monotonic())))
+            if attempt:
+                break
+            self.sleep(min(poll_s, max(0, deadline - time.monotonic())))
         raise RuntimeError('Timed out waiting for Colab SSH')
 
     def upload(self, local, remote_path, *, timeout_s=120):
@@ -57,13 +96,15 @@ class ColabTransport:
             raise ValueError('upload requires a regular file')
         absolute_path(remote_path)
         parent = str(PurePosixPath(remote_path).parent)
-        result = self.run(('mkdir', '-p', '--', parent), timeout_s=timeout_s)
-        if result.returncode:
-            raise RuntimeError(result.stderr or result.stdout)
+        if parent not in self._created_dirs:
+            result = self._run_idempotent(('mkdir', '-p', '--', parent), timeout_s=timeout_s)
+            if result.returncode:
+                raise RuntimeError(result.stderr or result.stdout)
+            self._created_dirs.add(parent)
         result = self._call(['upload', '-s', self.session, str(local), remote_path], timeout_s)
         if result.returncode:
             raise RuntimeError(result.stderr or result.stdout)
-        result = self.run(('chmod', '600', '--', remote_path), timeout_s=timeout_s)
+        result = self._run_idempotent(('chmod', '600', '--', remote_path), timeout_s=timeout_s)
         if result.returncode:
             raise RuntimeError(result.stderr or result.stdout)
 
