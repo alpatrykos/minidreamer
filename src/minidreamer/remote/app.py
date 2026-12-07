@@ -42,7 +42,10 @@ def build_run_spec(args, remote_config, repo_root):
         pip_args = shlex.split(pip_args)
     if not isinstance(pip_args, list) or not all(isinstance(arg, str) and arg and '\x00' not in arg for arg in pip_args):
         raise ValueError('remote.pip_install_args must be a list of strings or shell-style string')
-    setup = ((python_bin, *SETUP[0][1:]), (PY, '-m', 'pip', 'install', *pip_args), SETUP[2])
+    # Colab provides system pip but lacks the wheels needed by ensurepip.
+    venv_setup = ((python_bin, '-m', 'venv', '--system-site-packages', '--without-pip', '.venv')
+                  if provider_name == 'colab' else (python_bin, *SETUP[0][1:]))
+    setup = (venv_setup, (PY, '-m', 'pip', 'install', *pip_args), SETUP[2])
     script = runpod.resolve_train_script(remote_config, getattr(args, 'train_script', None))
     jobs = runpod.parse_jobs(args, root)
     flat = jobs is None

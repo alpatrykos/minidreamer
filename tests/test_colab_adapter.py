@@ -3,7 +3,29 @@ import json
 from pathlib import Path
 import pytest
 from minidreamer.remote.runpod import build_arg_parser
-from minidreamer.remote.app import run
+from minidreamer.remote.app import build_run_spec, run
+
+
+@pytest.mark.parametrize('provider,default_python,venv_flags', [
+    ('colab', 'python3', ('--without-pip',)),
+    ('runpod', 'python3.11', ()),
+])
+@pytest.mark.parametrize('python_override', [None, 'python3.12'])
+def test_provider_venv_setup(tmp_path, provider, default_python, venv_flags, python_override):
+    args = build_arg_parser().parse_args([
+        '--remote-config', 'configs/remote/colab_dreamer.yaml',
+        '--config', 'configs/dreamer/fourrooms_dreamer.yaml',
+        '--output-dir', str(tmp_path), '--run-name', 'setup-preview',
+    ])
+    config = {'provider': provider}
+    if python_override:
+        config['remote'] = {'python_bin': python_override}
+    spec = build_run_spec(args, config, Path.cwd())
+    assert spec.pack.setup[0] == (
+        python_override or default_python, '-m', 'venv', '--system-site-packages',
+        *venv_flags, '.venv',
+    )
+    assert spec.pack.setup[1] == ('.venv/bin/python', '-m', 'pip', 'install', '-e', '.')
 
 
 @pytest.mark.parametrize('cross', [False, True])
