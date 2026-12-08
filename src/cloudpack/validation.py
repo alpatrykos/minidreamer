@@ -1,6 +1,6 @@
 """Pure dataclass validation and typed mapping conversion."""
 from dataclasses import fields, is_dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from collections.abc import Mapping
 from pathlib import Path
 import math
@@ -11,6 +11,8 @@ from typing import get_args, get_origin, get_type_hints, Literal, Union
 def validate_price_date(value):
     if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
         raise ValueError('prices_as_of must be a UTC date in YYYY-MM-DD format')
+    if value > datetime.now(timezone.utc).date().isoformat():
+        raise ValueError('prices_as_of cannot be in the future')
 
 
 def convert(value, annotation):
@@ -134,7 +136,7 @@ class Validated:
                 raise ValueError('empty ladder or security tier')
         elif kind == 'BudgetPolicy' and self.worst_case_wall_time_factor < 1:
             raise ValueError('worst_case_wall_time_factor must be at least one')
-        elif kind == 'BudgetPlan':
+        elif kind == 'BudgetPlan' and self.prices_as_of is not None:
             validate_price_date(self.prices_as_of)
         elif kind == 'ArtifactClass':
             if not self.name.strip() or self.name == '*' or not self.patterns or not all(self.patterns):

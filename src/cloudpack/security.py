@@ -378,3 +378,13 @@ class SecretRegistry:
                 return self.redact_text(item)
             return item
         return visit(value)
+
+
+def local_path(path):
+    """Canonicalize macOS system aliases while preserving user symlinks for validation."""
+    path = Path(path).absolute()
+    for alias in (Path('/tmp'), Path('/var')):
+        canonical = Path('/private') / alias.name
+        if path.is_relative_to(alias) and alias.is_symlink() and alias.resolve() == canonical:
+            return canonical / path.relative_to(alias)
+    return path

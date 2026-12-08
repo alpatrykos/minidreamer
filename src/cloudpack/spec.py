@@ -1,6 +1,5 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping
 from .security import SecurityPolicy
@@ -92,11 +91,12 @@ class BudgetPolicy(Validated):
     def plan(self, *, hourly_usd: float, expected_minutes: float | None,
              wall_time_factor: float = 1.0, balance_usd: float | None = None,
              max_hourly_usd: float | None = None, allow_zero_hourly: bool = False,
-             prices_as_of: str | None = None) -> "BudgetPlan":
+             prices_as_of: str | None = None, price_source: str = "declared") -> "BudgetPlan":
         from .budget import plan
         return plan(self, hourly_usd=hourly_usd, expected_minutes=expected_minutes,
                     wall_time_factor=wall_time_factor, balance_usd=balance_usd,
-                    max_hourly_usd=max_hourly_usd, allow_zero_hourly=allow_zero_hourly, prices_as_of=prices_as_of)
+                    max_hourly_usd=max_hourly_usd, allow_zero_hourly=allow_zero_hourly,
+                    prices_as_of=prices_as_of, price_source=price_source)
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,8 @@ class BudgetPlan(Validated):
     expected_usd: float | None
     balance_usd: float | None
     refusal: str | None                # None = go; otherwise the reason this rung cannot be used
-    prices_as_of: str = field(default_factory=lambda: datetime.now(timezone.utc).date().isoformat())
+    prices_as_of: str | None = None
+    price_source: Literal["declared", "observed", "fallback"] = "declared"
 
 
 @dataclass(frozen=True)

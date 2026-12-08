@@ -11,6 +11,8 @@ import tempfile
 import uuid
 from .base import Instance, SshEndpoint, ProviderError, InvalidRequest
 from ..manifest import atomic_write_json
+from ..security import local_path
+from ..sync import private_directory
 
 
 class FakeProvider:
@@ -88,16 +90,18 @@ class LocalFakeProvider(FakeProvider):
 
     def __init__(self, output):
         super().__init__(hourly_usd=0)
-        self.output = Path(output).absolute()
+        self.output = local_path(output)
         self.staging_dir = self.output / '.cloudpack'
         self.account = self.staging_dir / 'instances'
         for directory in (self.output, self.staging_dir, self.account):
             if '..' in directory.parts or any(p.is_symlink() for p in (directory, *directory.parents)):
                 raise ValueError('unsafe fake output directory')
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         ledger = self.staging_dir / 'ledger.jsonl'
         if ledger.is_symlink() or (ledger.exists() and (not ledger.is_file() or ledger.stat().st_nlink != 1)):
             raise ValueError('unsafe fake ledger')
+
+    def prepare_account(self):
+        private_directory(self.output, self.account)
 
     def create_snapshot(self, archive):
         source = Path(__file__).resolve().parents[1] / 'remote/smoke_job.py'
@@ -113,6 +117,7 @@ class LocalFakeProvider(FakeProvider):
         return path
 
     def create(self, request):
+        self.prepare_account()
         instance_id = 'fake-' + uuid.uuid4().hex
         with tempfile.TemporaryDirectory(dir=self.staging_dir) as work:
             path = Path(work) / 'instance'
@@ -144,6 +149,8 @@ class LocalFakeProvider(FakeProvider):
 
     def destroy(self, instance_id):
         path = self._runtime(instance_id)
+        if not path.exists():
+            return
         with tempfile.TemporaryDirectory(dir=self.staging_dir) as work:
             try:
                 os.rename(path, Path(work) / 'retired')

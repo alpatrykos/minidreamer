@@ -21,6 +21,11 @@ class FakeTransport(LocalTransport):
         return self._path(self.work / relative)
 
     def run(self, argv, *, timeout_s=30):
+        if argv[:3] == ['python3', '-I', '-c'] and argv[4:5] == ['inventory']:
+            trusted = Path(__file__).resolve().parents[1] / 'remote/supervisor.py'
+            if argv[3] != trusted.read_text():
+                raise ValueError('unsupported fake inventory command')
+            argv = ['python3', str(self.remote / 'supervisor.py'), *argv[4:]]
         if argv[0] == 'nvidia-smi':
             return CommandResult(0, 'Cloudpack Test GPU, 1024, simulated\n', '')
         if argv[:2] == ['mkdir', '-p']:

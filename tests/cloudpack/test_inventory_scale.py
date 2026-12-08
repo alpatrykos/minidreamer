@@ -78,7 +78,8 @@ def sync_controller(large_run, tmp_path, policy_name='essential'):
     controller = RunController(spec, SimpleNamespace(), transport, console=lambda _: None)
     controller.manifest = JsonManifestStore(tmp_path / 'manifest.json')
     controller.supervisor = SupervisorClient(transport, str(SUPERVISOR), str(root))
-    controller.telemetry = SimpleNamespace(jobs=[SimpleNamespace(name=f'seed{i}', exit_code=0) for i in range(3)])
+    controller.telemetry = SimpleNamespace(phase='finished',
+        jobs=[SimpleNamespace(name=f'seed{i}', exit_code=0) for i in range(3)])
     controller.status, controller.code = 'succeeded', 0
     return controller, transport
 
@@ -104,6 +105,7 @@ def test_lifecycle_sync_large_inventory(large_run, tmp_path, policy_name):
     if policy_name == 'essential':
         assert rule['classes'] == ['final', 'milestones', 'telemetry']
         assert len(response.encode()) < 10_000
+        assert {e['path'] for e in json.loads(response)['entries'] if e.get('sha256')} == controller.synced
         assert len(controller.synced) == 12
         assert not list(tmp_path.glob('*/replay'))
         assert not list(tmp_path.glob('*/checkpoints/dreamer_env_steps*'))
@@ -205,3 +207,30 @@ def test_scoped_scan_symlink_safety(tmp_path):
     data = dict(run_dir=str(tmp_path), jobs=[dict(name='job', job_dir=str(job))],
                 artifacts={'classes': [asdict(c) for c in CLASSES]})
     assert list(remote.scan(data, ['telemetry'])) == []
+
+
+def test_remote_hashes_only_files_selected_across_overlapping_passes(tmp_path, monkeypatch):
+    from cloudpack.remote import supervisor
+    classes = [dict(name='milestones', patterns=['step*']), dict(name='final', patterns=['final'])]
+    jobs = []
+    for name in ('finished', 'running'):
+        directory = tmp_path / name
+        directory.mkdir()
+        for i in range(12):
+            (directory / f'step-{i:02}').write_text('checkpoint')
+        (directory / 'final').write_text('final')
+        jobs.append(dict(job_dir=str(directory), name=name))
+    data = dict(run_dir=str(tmp_path), jobs=jobs, artifacts=dict(classes=classes))
+    hashed = []
+    def digest(path):
+        hashed.append(path.relative_to(tmp_path).as_posix())
+        return '0' * 64
+    monkeypatch.setattr(supervisor, 'digest', digest)
+    codes = {'finished': 0, 'running': None}
+    rule = dict(classes=['milestones', 'final'], passes=[
+        dict(classes=['final']), dict(classes=['milestones'], keep_newest=1, only_unfinished_jobs=True)],
+        exit_codes=codes, checksum_classes=['final', 'milestones'])
+    selected = supervisor.inventory_entries(data, rule, codes)
+    assert set(hashed) == {e['path'] for e in selected if 'sha256' in e} == {
+        'finished/final', 'running/final', 'running/step-11'}
+    assert len(hashed) == 3

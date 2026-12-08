@@ -12,43 +12,62 @@ def _model(name):
 
 def _matches(requested, observed):
     want, got = _model(requested), _model(observed)
+    if not want or not got:
+        return False
     if want == got:
         return True
-    # Colab offers these families without a form factor or memory size.
-    return want in {'a100', 'h100'} and got.startswith(want + ' ')
+    # G4 is the Colab machine family for the Blackwell server GPU.
+    if want == 'g4' and got == 'rtx pro 6000 blackwell server edition':
+        return True
+    return want in {'a100', 'h100', 'v100', 'g4'} and got.startswith(want + ' ')
 
 
 def _probe(transport):
     result = transport.run(['nvidia-smi', '--query-gpu=name,memory.total,driver_version',
                             '--format=csv,noheader,nounits'], timeout_s=15)
-    if result.returncode or len(result.stdout) > 8192:
+    if result.returncode or not isinstance(result.stdout, str) or len(result.stdout) > 8192:
         return []
     cards = []
-    for row in csv.reader(result.stdout.splitlines()):
-        name, memory, driver = (cell.strip() for cell in row)
-        if not name or not driver or not memory.isdecimal():
+    for line in result.stdout.splitlines():
+        if not line.strip() or line.lstrip().lower().startswith(('warning:', 'warning ')):
+            continue
+        name, memory, driver = (cell.strip() for cell in next(csv.reader([line])))
+        if not _model(name) or not re.fullmatch(r'\d+(?:\.\d+)*|simulated', driver) or not memory.isdecimal():
             return []
         cards.append(dict(name=name, memory_mb=int(memory), driver=driver))
     return cards
 
 
 def attest(provider, transport, instance_id, rung, *, strict):
-    try:
-        cards = _probe(transport)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, csv.Error):
-        cards = []
+    cards = []
+    cpu = rung.gpu_type.strip().upper() == 'CPU'
+    if not cpu:
+        try:
+            cards = _probe(transport)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, csv.Error):
+            pass
     source = ('simulated' if provider.name == 'fake' else 'nvidia-smi') if cards else 'unavailable'
-    if not cards:
+    if cpu:
+        source = 'not_applicable'
+    elif not cards and not strict:
         try:
             raw = provider.get(instance_id).raw
-            names = [gpu['displayName'] for gpu in raw.get('runtime', {}).get('gpus', [])]
-            if provider.name == 'colab' and raw.get('hardware'):
+            if provider.name == 'colab':
                 names = [raw['hardware']]
+            else:
+                gpu = raw.get('gpu') or {}
+                name = gpu.get('displayName') or gpu.get('id')
+                count = gpu.get('count', 1)
+                if name and type(count) is int and 1 <= count <= 64:
+                    names = [name] * count
+                else:
+                    names = [card.get('displayName') for card in raw.get('runtime', {}).get('gpus', [])]
             if names and all(isinstance(n, str) and n.strip() for n in names):
                 cards = [dict(name=n, memory_mb=None, driver=None) for n in names]
-                source = 'provider'
+                source = 'provider_unverified'
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             pass
-    matched = len(cards) == rung.gpu_count and all(_matches(rung.gpu_type, card['name']) for card in cards)
+    matched = (source in ('nvidia-smi', 'simulated') and len(cards) == rung.gpu_count
+               and all(_matches(rung.gpu_type, card['name']) for card in cards))
     return dict(requested_gpu=rung.gpu_type, observed_gpus=cards, matched=matched, strict=strict,
                 source=source, checked_at=datetime.now(timezone.utc).isoformat())

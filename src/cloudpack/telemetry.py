@@ -40,6 +40,7 @@ class TelemetryStatus(Validated):
     execution_started_at: float | None = None
     execute_seconds: float = 0.0
     setup_seconds: float | None = None
+    ready_replay: tuple[str, ...] = ()
 
 
 def clean_text(value):

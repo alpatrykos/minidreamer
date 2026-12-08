@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 
@@ -13,18 +14,10 @@ from .artifacts import builtin_policy
 from .lifecycle import RunController
 from .manifest import RunLedger
 from .providers.runpod import RunPodProvider
-from .security import SecretRegistry
+from .security import SecretRegistry, local_path
 from .spec import RunSpec
 
 PROVIDERS = ('runpod', 'colab', 'fake')
-
-
-def local_path(path):
-    # macOS /tmp is a system alias. Keep user-supplied symlinks visible to validation.
-    path = Path(path).absolute()
-    if path.is_relative_to('/tmp'):
-        return Path('/tmp').resolve() / path.relative_to('/tmp')
-    return path
 
 
 def artifact_options(policy, args):
@@ -42,6 +35,22 @@ def artifact_options(policy, args):
 def load_spec(value):
     data = value if isinstance(value, dict) else json.loads(value if value.lstrip().startswith('{') else Path(value).read_text())
     return RunSpec.from_mapping(data)
+
+
+def run_outcome(result):
+    events = result.manifest.get('events', [])
+    details = [event['error'] for event in events if 'error' in event]
+    if result.status == 'refused':
+        for event in events:
+            details.extend(p['refusal'] for p in event.get('budget_plans', []) if p['refusal'])
+            if event.get('disk_preflight') is False:
+                details.append('insufficient local disk')
+            if event.get('active_count'):
+                details.append('active instances found')
+            if event.get('ladder') == []:
+                details.append('no eligible resource rung')
+    return dict(status=result.status, exit_code=result.exit_code,
+                error=result.manifest.get('error') or '; '.join(dict.fromkeys(details)) or result.status)
 
 
 def main(argv=None, *, provider=None, ledger=None):
@@ -142,13 +151,14 @@ def main(argv=None, *, provider=None, ledger=None):
                       if provider_name == 'fake' else RunLedger(redactor=redactor))
         if args.command in ('plan', 'run'):
             controller = RunController(spec, provider, ledger=ledger, redactor=redactor,
+                                       console=lambda line: print(line, file=sys.stderr),
                                        poll_interval=0.05 if provider_name == 'fake' else 30)
             if args.command == 'run':
                 result = controller.run()
-                if 'error' in result.manifest:
-                    output(result.manifest)
+                if result.exit_code:
+                    output(run_outcome(result))
                 return result.exit_code
-            with tempfile.TemporaryDirectory(dir=getattr(provider, 'staging_dir', None)) as directory:
+            with tempfile.TemporaryDirectory() as directory:
                 _, runnable, report = controller.preflight(directory, offline=True)
             output(report)
             return 0 if runnable else 2
@@ -172,12 +182,24 @@ def main(argv=None, *, provider=None, ledger=None):
                                                  host_key_mode=spec.security.host_key_mode)
                 controller = RunController(spec, provider, transport, redactor=redactor)
                 controller.manifest = JsonManifestStore(args.manifest, redactor=redactor)
-                controller.supervisor = SupervisorClient(transport, spec.layout.run_dir + '/supervisor.py', spec.layout.run_dir, security=spec.security, redactor=redactor)
+                controller.supervisor = SupervisorClient(transport, spec.layout.run_dir + '/supervisor.py',
+                    spec.layout.run_dir, security=spec.security, redactor=redactor,
+                    legacy_inventory='inventory_protocol' not in manifest)
                 controller.telemetry = controller.supervisor.status()
-                controller.status, controller.code = manifest.get('status', 'succeeded'), 0
+                wall_stop = (controller.telemetry.phase == 'finished' and
+                             (controller.telemetry.stop_reason == 'deadline' or
+                              manifest.get('execution_status', manifest.get('status')) == 'budget_stopped'))
+                if args.sync_replay_on_wall_stop and not wall_stop:
+                    error = 'wall-stop replay requires a finished pack stopped by its wall budget'
+                    controller.manifest.update(sync_status='refused', sync_error=error)
+                    output(dict(status='refused', error=error))
+                    return 2
+                controller.status, controller.code = ('budget_stopped' if wall_stop else 'succeeded'), 0
                 controller.ttl_at = controller.clock()
                 controller._sync(artifact_options(spec.artifacts, args))
-                controller.manifest.update(sync_status=controller.status if controller.code else 'succeeded')
+                result = controller.manifest.snapshot()
+                output(dict(status=result['sync_status'], verified_file_count=len(controller.verified_files),
+                            error=result.get('sync_error')))
                 return controller.code
         if not args.prefix or not args.prefix.strip():
             raise ValueError('nonempty prefix required')

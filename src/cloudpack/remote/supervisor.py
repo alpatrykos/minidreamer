@@ -121,6 +121,10 @@ def config(path):
         raise ValueError('invalid artifacts')
     if 'remote_min_free_gb' in artifacts:
         number(artifacts['remote_min_free_gb'])
+    steps = artifacts.get('replay_sync_milestones', [])
+    if (not isinstance(steps, list) or len(steps) > 64 or any(type(n) is not int or n <= 0 for n in steps)
+            or len(set(steps)) != len(steps)):
+        raise ValueError('invalid replay milestones')
     classes = artifacts.get('classes', [])
     if not isinstance(classes, list):
         raise ValueError('invalid classes')
@@ -212,11 +216,13 @@ def scan(data, requested=None):
     classes = data.get('artifacts', {}).get('classes', [])
     requested = None if requested is None or '*' in requested else set(requested)
     setup_log = root / 'logs/setup.log'
-    if (requested is None or 'telemetry' in requested) and data.get('setup') and all(Path(j['job_dir']) != root for j in data['jobs']) and setup_log.is_file() and not setup_log.is_symlink():
+    setup_class = next((c['name'] for c in classes
+                        if any(fnmatch.fnmatchcase('logs/setup.log', p) for p in c['patterns'])), None)
+    if (requested is None or setup_class in requested) and data.get('setup') and all(Path(j['job_dir']) != root for j in data['jobs']) and setup_log.is_file() and not setup_log.is_symlink():
         contained(setup_log, root)
         metadata = setup_log.stat()
         yield dict(path='logs/setup.log', size_bytes=metadata.st_size, job=data['jobs'][0]['name'],
-                   artifact_class='telemetry', mtime=metadata.st_mtime, relpath='logs/setup.log')
+                   artifact_class=setup_class, mtime=metadata.st_mtime, relpath='logs/setup.log')
     for job in data['jobs']:
         directory = contained(Path(job['job_dir']), root)
         if not directory.exists():
@@ -285,6 +291,33 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(chunk)
         return value.hexdigest()
+
+
+def inventory_entries(data, rule, codes):
+    entries = select(scan(data, rule['classes']), rule, codes)
+    hash_classes = set(rule.get('checksum_classes', ()))
+    if not hash_classes:
+        return entries
+    candidates = entries
+    if 'passes' in rule:
+        # Match the controller's ordered first-claim plan, including per-job
+        # retention. Only selected entries can incur a remote file read.
+        remaining = {e['path']: e for e in entries}
+        candidates = []
+        for sync_pass in rule['passes']:
+            selected = select(remaining.values(), sync_pass, rule['exit_codes'])
+            if not rule.get('required_only') or sync_pass.get('required', True):
+                candidates.extend(selected)
+            for entry in selected:
+                del remaining[entry['path']]
+    exclude_paths = set(rule.get('exclude_paths', ()))
+    exclude_relpaths = set(rule.get('exclude_relpaths', ()))
+    root = Path(data['run_dir'])
+    for entry in candidates:
+        if (entry['artifact_class'] in hash_classes and entry['path'] not in exclude_paths
+                and entry['relpath'] not in exclude_relpaths):
+            entry['sha256'] = digest(contained(root / entry['path'], root))
+    return entries
 
 
 def bundle_stopped_replay(job_dir, reserve_bytes):
@@ -422,6 +455,8 @@ def supervise(data, pid_fd):
         signal.signal(sig, handler)
     os.write(pid_fd, json.dumps({'pid': os.getpid()}).encode())
     os.fsync(pid_fd)
+    replay_paths = [Path(j['job_dir']) / 'replay' / f'step-{step}.tar' for j in data['jobs']
+                    for step in data.get('artifacts', {}).get('replay_sync_milestones', [])]
     def publish():
         status['heartbeat_at'] = time.time()
         status['setup_seconds'] = (execution_start or time.monotonic()) - setup_start
@@ -430,6 +465,9 @@ def supervise(data, pid_fd):
         if not data.get('simulated_hardware'):
             status['gpu_util_percent'] = gpu_utilization()
         status['stop_reason'] = reason[0]
+        if replay_paths:
+            status['ready_replay'] = [p.relative_to(root).as_posix() for p in replay_paths
+                                      if not p.parent.is_symlink() and not p.is_symlink() and p.is_file()]
         for job, state in zip(data['jobs'], status['jobs']):
             state['last_line'] = tail(Path(job['job_dir']) / data.get('job_log_name', 'train.log'))
         atomic(root / 'pack_status.json', status)
@@ -674,12 +712,7 @@ def main():
                 raise ValueError('wall-stop replay requires a stopped supervisor')
             return {'entries': replay_inventory(data, rule['replay_steps'], wall_stop,
                               ready_only=rule.get('ready_only', False), delivered=set(rule.get('delivered', [])))}
-        entries = select(scan(data, rule['classes']), rule, codes)
-        hash_classes = set(rule.get('checksum_classes', ()))
-        for entry in entries:
-            if entry['artifact_class'] in hash_classes:
-                entry['sha256'] = digest(contained(root / entry['path'], root))
-        return {'entries': entries}
+        return {'entries': inventory_entries(data, rule, codes)}
     if args.command == 'set-deadline':
         path = contained(root / 'deadline.json', root)
         # flock serializes competing earlier-only updates on POSIX pods.

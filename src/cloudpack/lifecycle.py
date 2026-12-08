@@ -5,6 +5,7 @@ RunResult with exit 130 rather than re-raising after cleanup (exit 4 takes
 precedence when teardown cannot be verified).
 """
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 import hashlib
 import json
@@ -22,7 +23,7 @@ from .providers.base import InstanceRequest, CapacityUnavailable, PriceCeilingEx
 from .security import SecretRegistry, read_public_key, require_private_key
 from .snapshot import create_source_archive, list_snapshot_files
 from .spec import SyncPass
-from .sync import ChecksumMismatch, download_artifacts
+from .sync import ChecksumMismatch, download_artifacts, private_directory, verified_copy
 from .telemetry import parse_telemetry_status, render_summary
 
 
@@ -34,21 +35,28 @@ class PackSupervisor(Protocol):
     def start(self, pack_file: str): ...
     def status(self): ...
     def stop(self, *, grace_seconds: float): ...
-    def inventory(self, sync_pass=None, *, checksum_classes=(), replay_steps=(), wall_stop=False,
+    def inventory(self, sync_pass=None, *, selection=None, checksum_classes=(), replay_steps=(), wall_stop=False,
                   ready_only=False, delivered=()) -> Inventory: ...
     def prune(self) -> int: ...
     def set_deadline(self, epoch_seconds: int): ...
 
 
 class SupervisorClient:
-    def __init__(self, transport, remote_supervisor, run_dir, *, security=None, redactor=None):
+    def __init__(self, transport, remote_supervisor, run_dir, *, security=None, redactor=None,
+                 legacy_inventory=False):
         from .security import SecurityPolicy
         self.transport, self.path, self.run_dir = transport, remote_supervisor, run_dir
         self.security = security or SecurityPolicy()
         self.redactor = redactor or SecretRegistry()
+        self.legacy_inventory = legacy_inventory
 
     def _call(self, command, *args, timeout_s=60, max_bytes=None):
         argv = ['python3', self.path, command]
+        if command == 'inventory' and self.legacy_inventory:
+            # Inspect an older pack with the current read protocol without
+            # replacing the program that owns its running jobs.
+            script = (Path(__file__).parent / 'remote/supervisor.py').read_text()
+            argv = ['python3', '-I', '-c', script, command]
         if command != 'start':
             argv += ['--run-dir', self.run_dir]
         result = self.transport.run([*argv, *args], timeout_s=timeout_s)
@@ -71,10 +79,12 @@ class SupervisorClient:
         return parse_telemetry_status(json.dumps(self._call('stop', '--grace-seconds', str(grace_seconds),
             timeout_s=grace_seconds + 10)), redactor=self.redactor)
 
-    def inventory(self, sync_pass=None, *, checksum_classes=(), replay_steps=(), wall_stop=False,
+    def inventory(self, sync_pass=None, *, selection=None, checksum_classes=(), replay_steps=(), wall_stop=False,
                   ready_only=False, delivered=()):
         sync_pass = sync_pass or SyncPass(('*',))
         rule = asdict(sync_pass)
+        if selection:
+            rule.update(selection)
         if checksum_classes:
             rule['checksum_classes'] = sorted(checksum_classes)
         if replay_steps or wall_stop:
@@ -168,8 +178,8 @@ class RunController:
             for block in iter(lambda: stream.read(1024 * 1024), b''):
                 hash_value.update(block)
         digest = hash_value.hexdigest()
-        s.local_output_dir.mkdir(parents=True, exist_ok=True)
-        disk = check_local_disk_preflight(s.local_output_dir,
+        disk_path = next(p for p in (s.local_output_dir, *s.local_output_dir.parents) if p.exists())
+        disk = check_local_disk_preflight(disk_path,
             estimate_gb=s.artifacts.estimate_gb_per_job * len(s.pack.jobs),
             safety_factor=s.artifacts.estimate_safety_factor, local_min_free_gb=s.artifacts.local_min_free_gb)
         active = [] if offline else self.provider.list_instances(s.name_prefix)
@@ -178,11 +188,16 @@ class RunController:
         for rung in s.fallback.expanded_rungs(minimum_volume_gb=s.pack.remote_disk_estimate_gb):
             # Planning at the ceiling bounds cost even when REST cannot quote a rate.
             price = None if offline else self.provider.quote(rung, s.fallback.security_tier)
-            if price is None:
-                price = rung.declared_hourly_usd if rung.declared_hourly_usd is not None else s.fallback.max_hourly_usd
+            if price is not None:
+                source, stamp = 'observed', datetime.now(timezone.utc).date().isoformat()
+            elif rung.declared_hourly_usd is not None:
+                price, source, stamp = rung.declared_hourly_usd, 'declared', rung.prices_as_of
+            else:
+                price = 0.0 if self.provider.name == 'colab' else s.fallback.max_hourly_usd
+                source, stamp = 'fallback', None
             plan = s.budget.plan(hourly_usd=price, expected_minutes=s.pack.expected_minutes,
                 wall_time_factor=rung.wall_time_factor, balance_usd=balance, max_hourly_usd=s.fallback.max_hourly_usd,
-                allow_zero_hourly=self.provider.name in ('colab', 'fake'), prices_as_of=rung.prices_as_of)
+                allow_zero_hourly=self.provider.name in ('colab', 'fake'), prices_as_of=stamp, price_source=source)
             ladder.append(rung)
             plans.append(plan)
         runnable = [(r, p) for r, p in zip(ladder, plans) if not p.refusal]
@@ -271,11 +286,12 @@ class RunController:
                 self.setup_started_at = started
                 self.ledger.created(s.run_name, instance.id, instance.hourly_usd)
                 self.manifest.update(instance=asdict(instance))
-                actual_plan = plan if instance.hourly_usd is None else s.budget.plan(
+                # Colab echoes the request's declared USD rate on create.
+                actual_plan = plan if instance.hourly_usd is None or self.provider.name == 'colab' else s.budget.plan(
                     hourly_usd=instance.hourly_usd, expected_minutes=s.pack.expected_minutes,
                     wall_time_factor=rung.wall_time_factor, balance_usd=plan.balance_usd,
                     max_hourly_usd=s.fallback.max_hourly_usd, allow_zero_hourly=self.provider.name in ('colab', 'fake'),
-                    prices_as_of=rung.prices_as_of if self.provider.name == 'colab' else None)
+                    prices_as_of=datetime.now(timezone.utc).date().isoformat(), price_source='observed')
                 self.manifest.update(budget_plan=asdict(actual_plan), prices_as_of=actual_plan.prices_as_of)
                 if actual_plan.refusal:
                     if not self._destroy(instance):
@@ -316,6 +332,7 @@ class RunController:
             if result.returncode:
                 raise RuntimeError(result.stderr)
         self.supervisor = SupervisorClient(t, root + '/supervisor.py', root, security=s.security, redactor=self.redactor)
+        self.manifest.update(inventory_protocol=2)
         self.supervisor_started_at = self.clock()
         self.supervisor.start(root + '/pack.json')
         self.supervisor.set_deadline(self.ttl_at)
@@ -325,6 +342,8 @@ class RunController:
         last_sync = self.clock()
         while True:
             if self.signals or self.clock() >= self.stop_at:
+                if not self.signals:
+                    self.manifest.update(execution_status='budget_stopped')
                 self._stop()
                 self.status, self.code = ('interrupted', 130) if self.signals else ('budget_stopped', 1)
                 return
@@ -361,8 +380,7 @@ class RunController:
                     self.event('EXECUTE', deadline_error=str(error))
                 return
             policy = self.spec.artifacts
-            if (policy.replay_sync_milestones and status.phase == 'running'
-                    and len(self.delivered_replay) < len(policy.replay_sync_milestones) * len(self.spec.pack.jobs)):
+            if policy.replay_sync_milestones and status.phase == 'running' and set(status.ready_replay) - self.delivered_replay:
                 self._sync(policy, during_run=True, replay_only=True)
             if policy.during_run_every_minutes and self.clock() - last_sync >= policy.during_run_every_minutes * 60:
                 self._sync(replace(policy, passes=(SyncPass(policy.during_run_classes, required=False),)), during_run=True)
@@ -388,17 +406,24 @@ class RunController:
                     self.verified_files.clear()
                     self.checksum_mismatches.clear()
                     self.manifest.update(sync_checksum_verified=False, sync_verified_file_count=0,
+                                         sync_status='syncing', sync_error=None,
                                          sync_sha256={}, sync_checksum_mismatches=[])
                 self.event(state, during_run=during_run)
                 self._sync_passes(policy, during_run=during_run, telemetry_fallback=telemetry_fallback,
                                   replay_only=replay_only)
-                if not during_run and not telemetry_fallback and self.code != 130:
-                    self.manifest.update(sync_checksum_verified=bool(self.verified_files) and not self.checksum_mismatches)
+                if not during_run and not telemetry_fallback:
+                    status = 'provisional' if self._live_sync() else 'succeeded'
+                    if self.code == 130:
+                        status = 'interrupted'
+                    self.manifest.update(sync_status=status, sync_checksum_verified=status == 'succeeded'
+                                         and bool(self.verified_files) and not self.checksum_mismatches)
             except Exception as error:
                 self.event(state, error=str(error))
                 if during_run:
                     return
                 self.status, self.code = 'sync_failed', 3
+                if not telemetry_fallback:
+                    self.manifest.update(sync_status=self.status, sync_error=str(error))
                 if not telemetry_fallback and any(c.name == 'telemetry' for c in policy.classes):
                     self._sync(replace(policy, passes=(SyncPass(('telemetry',), required=False),),
                                        on_required_sync_failure='teardown'), telemetry_fallback=True)
@@ -406,6 +431,7 @@ class RunController:
                     self.sleep(max(0, min(policy.hold_minutes * 60, self.ttl_at - self.clock())))
         except SyncInterrupted:
             self.status, self.code = 'interrupted', 130
+            self.manifest.update(sync_status='interrupted', sync_checksum_verified=False)
         finally:
             if during_run:
                 self.state = 'EXECUTE'
@@ -422,7 +448,17 @@ class RunController:
         observed = {(e.job, e.relpath) for e in snapshots.entries}
         if not observed <= expected or (not ready_only and observed != expected):
             raise ValueError('incomplete or unexpected replay snapshot inventory')
-        return SyncPass(('replay',)), snapshots.entries, {e.path for e in snapshots.entries}
+        pending = []
+        for entry in snapshots.entries:
+            if verified_copy(self.spec.local_output_dir, entry):
+                self.verified_files[entry.path] = entry.sha256
+                self.delivered_replay.add(entry.path)
+                if not ready_only:
+                    self.synced.add(entry.path)
+            else:
+                pending.append(entry)
+        self.manifest.update(sync_sha256=self.verified_files, sync_verified_file_count=len(self.verified_files))
+        return SyncPass(('replay',)), pending, {e.path for e in pending}
 
     def _planned_transfers(self, policy, *, during_run, telemetry_fallback, replay_only):
         if replay_only:
@@ -434,24 +470,37 @@ class RunController:
         essential.update(cls for p in policy.passes if p.required for cls in p.classes if cls not in ('*', 'replay'))
         if '*' not in classes:
             essential.intersection_update(classes)
-        if during_run:
+        if during_run or self._live_sync():
             essential.clear()  # Growing logs are provisional until the final, quiescent pass.
-        inventory = self.supervisor.inventory(sync_pass=inventory_pass, checksum_classes=essential)
         exit_codes = {j.name: j.exit_code for j in self.telemetry.jobs} if self.telemetry else {}
+        wall_stop = policy.replay_sync_on_wall_stop and self.status == 'budget_stopped'
+        replay_paths = {f'replay/step-{step}.tar' for step in policy.replay_sync_milestones}
+        if wall_stop:
+            replay_paths.add('replay/wall-stop.tar')
+        selection = dict(passes=[asdict(p) for p in policy.passes], exit_codes=exit_codes,
+                         required_only=bool(self.signals),
+                         exclude_relpaths=sorted(replay_paths),
+                         exclude_paths=sorted(self.synced) if telemetry_fallback else [])
+        inventory = self.supervisor.inventory(sync_pass=inventory_pass, checksum_classes=essential,
+                                              selection=selection if essential else None)
         plan = plan_sync(inventory, policy, exit_codes=exit_codes, security=self.spec.security)
         for sync_pass, entries in zip(policy.passes, plan.passes):
+            entries = tuple(e for e in entries if e.relpath not in replay_paths)
             checksummed = {e.path for e in entries
                            if classify(e.relpath or e.path.removeprefix(e.job + '/'), policy.classes) in essential}
             yield sync_pass, entries, checksummed
-        wall_stop = policy.replay_sync_on_wall_stop and self.status == 'budget_stopped'
         if (policy.replay_sync_milestones or wall_stop) and not during_run and not telemetry_fallback:
             yield self._replay_transfer(policy)
+
+    def _live_sync(self):
+        return self.telemetry is not None and self.telemetry.phase not in ('finished', 'setup_failed')
 
     def _sync_passes(self, policy, *, during_run, telemetry_fallback, replay_only):
         s = self.spec
         state = 'EXECUTE' if during_run else 'SYNC'
         if any(p.is_symlink() for p in (s.local_output_dir, *s.local_output_dir.parents)) or any(p.is_symlink() for p in s.local_output_dir.rglob('*')):
             raise ValueError('symlink in local output')
+        private_directory(s.local_output_dir, s.local_output_dir)
         transfers = self._planned_transfers(policy, during_run=during_run,
                                             telemetry_fallback=telemetry_fallback, replay_only=replay_only)
         for sync_pass, entries, checksummed in transfers:
@@ -467,15 +516,10 @@ class RunController:
             try:
                 if not check_disk_fit(s.local_output_dir, entries, local_min_free_bytes=int(policy.local_min_free_gb * 1e9)):
                     raise OSError('insufficient local disk')
-                for attempt in range(2):
-                    try:
-                        download_artifacts(self.transport, s.layout.run_dir, s.local_output_dir, entries,
-                            checksummed=checksummed, during_run=during_run, compress=sync_pass.compress,
-                            timeout_s=min(30, sync_pass.timeout_seconds) if self.signals else sync_pass.timeout_seconds)
-                        break
-                    except Exception:
-                        if attempt:
-                            raise
+                download_artifacts(self.transport, s.layout.run_dir, s.local_output_dir, entries,
+                    checksummed=checksummed, during_run=during_run or self._live_sync(), compress=sync_pass.compress,
+                    timeout_s=min(30, sync_pass.timeout_seconds) if self.signals else sync_pass.timeout_seconds,
+                    attempts=2)
                 if not during_run:
                     self.synced.update(e.path for e in entries)
                 if replay_only:
@@ -499,6 +543,9 @@ class RunController:
                 or (s.local_output_dir / 'remote_runpod_job.json').is_symlink()):
             return RunResult('refused', 2, {'status': 'refused', 'error': 'symlink output directory'})
         try:
+            private_directory(s.local_output_dir, s.local_output_dir)
+            if hasattr(self.provider, 'prepare_account'):
+                self.provider.prepare_account()
             self.manifest = JsonManifestStore(s.local_output_dir / 'remote_runpod_job.json', redactor=self.redactor,
                                               fresh=getattr(self.provider, 'staging_dir', None) is not None)
         except FileExistsError:
@@ -508,7 +555,7 @@ class RunController:
         try:
             with tempfile.TemporaryDirectory(prefix='cloudpack-', dir=getattr(self.provider, 'staging_dir', None)) as directory:
                 self.event('PLAN')
-                self.manifest.update(spec=json_value(asdict(s)), setup_seconds=0.0, execute_seconds=0.0,
+                self.manifest.update(spec=json_value(asdict(s)), setup_seconds=0.0, execute_seconds=0.0, execution_status=None,
                                      sync_checksum_verified=False, sync_verified_file_count=0, sync_checksum_mismatches=[], sync_sha256={})
                 self.manifest.update(identity_file=str(s.ssh_private_key))
                 try:
@@ -541,10 +588,14 @@ class RunController:
                         observation = attest(self.provider, self.transport, self.instance.id, rung, strict=s.strict_gpu_attestation)
                         self.manifest.update(gpu_attestation=observation)
                         if s.strict_gpu_attestation and not observation['matched']:
-                            raise GpuAttestationFailed('observed hardware does not match the selected GPU rung')
+                            raise GpuAttestationFailed(f'GPU attestation failed for {rung.gpu_type} ({observation["source"]})')
+                        if not observation['matched'] and observation['source'] != 'not_applicable':
+                            self.log(f'GPU attestation warning: requested {rung.gpu_count} × {rung.gpu_type}, '
+                                     f'observed {observation["observed_gpus"]} ({observation["source"]})')
                         self.event('UPLOAD')
                         self._upload(archive, directory, rung)
                         self._execute()
+                        self.manifest.update(execution_status=self.status)
                         if self.status != 'lost':
                             self._sync()
         except GpuAttestationFailed as error:

@@ -181,7 +181,7 @@ class ColabProvider:
         return None
 
     def quote(self, rung, security_tier):
-        return float(rung.declared_hourly_usd) if rung.declared_hourly_usd is not None else 0.0
+        return None  # Colab reports compute units, not a live USD price.
 
     def destroy(self, instance_id):
         try:

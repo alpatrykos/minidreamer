@@ -3,13 +3,15 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Sequence
 from cloudpack.providers.runpod import SshTarget
 from cloudpack.security import validate_remote_path
-from cloudpack.sync import private_directory
+from cloudpack.sync import inspect_file, private_directory
 
 DEFAULT_SSH_PROBE_TIMEOUT_SECONDS = 20.0
 
@@ -45,7 +47,19 @@ class OpenSshTransport:
             raise RuntimeError(result.stderr)
 
     def download(self, remote_root, local_root, *, files, compress=False, timeout_s=900):
-        import tempfile
+        destination = Path(local_root).absolute()
+        private_directory(destination, destination)
+        with tempfile.TemporaryDirectory(dir=destination) as stage:
+            result = self.download_staged(remote_root, Path(stage), files=files, basis=destination,
+                                          compress=compress, timeout_s=timeout_s)
+            for name in result.files:
+                target = destination / name
+                private_directory(destination, target.parent)
+                (Path(stage) / name).replace(target)
+            return result
+
+    def download_staged(self, remote_root, staging, *, files, basis, compress, timeout_s):
+        """Receive into a private, reusable stage. Only its owner publishes it."""
         from .base import TransferResult
         from cloudpack.security import SecurityPolicy
         files = tuple(files)
@@ -56,29 +70,31 @@ class OpenSshTransport:
             # macOS openrsync does not advertise --from0; refuse comment lines.
             if name.startswith(('#', ';')):
                 raise ValueError('files-from comment prefix forbidden')
+            for directory in (staging, basis):
+                target = directory / name
+                if target.resolve() != target or (target.exists() and
+                        (not target.is_file() or target.stat().st_nlink != 1)):
+                    raise ValueError('unsafe rsync basis or partial file')
+            partial = staging / name
+            previous = basis / name
+            if not partial.exists() and previous.is_file():
+                # openrsync only delta-matches a changed file when its basis
+                # is in the receiving tree. Keep the published inode isolated.
+                private_directory(staging, partial.parent)
+                with previous.open('rb') as source, partial.open('xb') as target:
+                    shutil.copyfileobj(source, target, 1024 * 1024)
         if self._protect_args is None:
             self._protect_args = rsync_supports_protect_args(run=self.runner)
-        destination = Path(local_root).absolute()
-        if any(p.is_symlink() for p in (destination, *destination.parents)):
-            raise ValueError('symlink download destination')
-        private_directory(destination, destination)
-        with tempfile.NamedTemporaryFile(mode='w') as listing, tempfile.TemporaryDirectory(dir=destination) as stage:
+        with tempfile.NamedTemporaryFile(mode='w') as listing:
             listing.write('\n'.join(files) + '\n')
             listing.flush()
             command = rsync_download_command(self.target, self.private_key, remote_dir=remote_root,
-                local_dir=stage, protect_args=self._protect_args, **self.options)
+                local_dir=staging, protect_args=self._protect_args, **self.options)
             command[1] = '-rz' if compress else '-r'
-            command[2:2] = ['--files-from=' + listing.name, '--partial', '--timeout=' + str(max(1, int(timeout_s)))]
+            command[2:2] = ['--files-from=' + listing.name, '--partial', '--inplace', '-I',
+                            '--timeout=' + str(max(1, int(timeout_s)))]
             self.runner(command, check=True, capture_output=True, text=True, timeout=timeout_s)
-            total = 0
-            for name in files:
-                source, target = Path(stage) / name, destination / name
-                if source.resolve() != source or not source.is_file() or source.stat().st_nlink != 1:
-                    raise ValueError('invalid rsync download')
-                private_directory(destination, target.parent)
-                source.chmod(0o600)
-                total += source.stat().st_size
-                source.replace(target)
+            total = sum(inspect_file(staging / name, checksum=False)[0] for name in files)
         return TransferResult(tuple(files), total)
 
 

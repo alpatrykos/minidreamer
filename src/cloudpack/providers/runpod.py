@@ -308,7 +308,7 @@ class RunPodProvider:
         return None  # No balance field/endpoint verified in preserved REST manifests.
 
     def quote(self, rung, security_tier):
-        return rung.declared_hourly_usd
+        return None  # The observed REST rate first appears on the allocated pod.
 
     @staticmethod
     def build_payload(request):
