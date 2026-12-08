@@ -23,8 +23,8 @@ The [World-Model Field Guide](docs/world_model_field_guide.md) turns each story 
 
 ## Results at a glance
 
-From an early **4%** planner baseline to **70.0% ± 1.3% greedy / 74.0% ± 2.3% stochastic** success.
-The final numbers are mean ± sample SD across **3 FourRooms training seeds**, evaluated on shared validation seeds **100..299**, reused across four rounds; the early baseline used a different split.
+On FourRooms, mean greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)** from validation (100..299) to sealed seeds (1000..1199). Five of six checkpoint-policy scores fell. Four rounds reused validation, which may have favored that split. The early planner's 4% used a different split.
+Across the three training seeds, greedy SD rose from 1.32 to 3.61 pp and stochastic SD from 2.29 to 3.12 pp. Each checkpoint saw 200 episodes per split. All six individual 95% binomial intervals for the change include zero. [Episode uncertainty and replay counts](docs/replays.md)
 At n=3, adjacent improvements are not separable from seed noise (Welch’s t); only the cumulative Exp 4b → Exp 5B-2 gain clears p≈0.045.
 The scope now covers **FourRooms + DoorKey-8x8 zero-retune transfer** with a Dreamer-style agent using selected DreamerV3 stabilization components, not full official DreamerV3.
 Fresh pre-registered training **seeds 3, 4, 5** reached **72.7% ± 31.0 pp greedy / 87.3% ± 21.9 pp stochastic**, with **3/3 > 30%** under both policies: **Clear zero-retune transfer**.
@@ -33,7 +33,7 @@ This is a small factored family: **20,400** full start states, **300** key/door 
 Held-out seeds do not mean unseen layouts: pilot seed0 had **177/200 novel start states**, but about **89%** of key/door layouts were seen in training.
 Seed4 reached **39% greedy / 62% stochastic**. A uniform random policy won **3/200** validation episodes.
 The earlier Colab pilot is separate: **endpoint incomplete; Clear vs Partial undetermined**.
-On sealed seeds **1000..1199**, mean greedy / stochastic success was **66.0% / 69.5%** for FourRooms and **72.8% / 86.5%** for amended DoorKey-8×8. [Recorded vs. CPU replay for all seven checkpoints](docs/replays.md) · [Reference bars and checkpoint hashes](results/bars.toml) · [Lab notebook](results.md) · [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
+On sealed seeds the amended DoorKey-8×8 cohort reached **72.8% / 86.5%** greedy / stochastic. [Recorded vs. CPU replay for all seven checkpoints](docs/replays.md) · [Reference bars and checkpoint hashes](results/bars.toml) · [Lab notebook](results.md) · [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
 
 ## Quick start
 

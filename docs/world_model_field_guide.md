@@ -1,7 +1,7 @@
 # The World-Model Field Guide
 
 MiniDreamer is a **world-model microscope**: a compact PyTorch Dreamer-style agent, an interactive Dream Inspector, and a worked diagnostic case study on MiniGrid-FourRooms-v0, using selected DreamerV3 stabilization components rather than full official DreamerV3.
-The case study covers FourRooms and zero-retune DoorKey-8x8 transfer. FourRooms episode seeds **100..299** were reused across four experimental rounds and are a shared validation split, not a fresh unseen test set.
+The case study covers FourRooms and zero-retune DoorKey-8x8 transfer. Four rounds reused FourRooms validation seeds 100..299. On sealed seeds 1000..1199, greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)**. Five of six checkpoint-policy scores fell. Greedy goal discovery declined from 73.3% to 69.5% while conversion given visibility held near 95%. [Replay counts and episode-level uncertainty](replays.md)
 
 A world model learns a small simulator from experience. An agent can then imagine actions, predict their rewards, and choose what to do. That sounds straightforward until the simulator learns a beautiful room with no goal, or invents a reason to postpone winning forever.
 
@@ -77,7 +77,7 @@ Across **n = 3 training seeds**, no single adjacent step is separable from seed 
 
 With the FourRooms recipe frozen and only the forced bootstrap collection-policy substitution, fresh pre-registered DoorKey-8x8 training **seeds 3, 4, 5** reached **72.67% ± 30.99 pp greedy** (primary) and **87.33% ± 21.94 pp stochastic**. All three latest checkpoints reached 100k steps; each was evaluated on **N=200 seeds 100..299**. Both policies meet **Clear zero-retune transfer**: mean at least 50%, all three seeds above 30%. This is a Dreamer-style agent with selected DreamerV3 stabilization components, not full official DreamerV3.
 
-The greedy SD is **31.0 percentage points**, with seed4 at **39% greedy / 62% stochastic**. First-reward timing remains an important source of variation; the random floor is **~2–5%**. The earlier Colab four-job pack is a separate wall-capped pilot: **endpoint incomplete; Clear vs Partial undetermined**. Its completed seed0 is never pooled into the new headline.
+The greedy SD is **31.0 percentage points**, with seed4 at **39% greedy / 62% stochastic**. First-reward timing remains an important source of variation; a uniform random policy won **3/200 (1.5%)** on validation seeds 100..299 at the native 640-step limit. The earlier Colab four-job pack is a separate wall-capped pilot: **endpoint incomplete; Clear vs Partial undetermined**. Its completed seed0 is never pooled into the new headline.
 
 There are **20,400 full start states**, **300 key/door layouts**, **20 wall/door configurations**, and one fixed goal cell. Held-out seeds test start-state recombination within this small family. In pilot seed0, **177/200** starts were novel but about **89%** of key/door layouts had been seen. The supplementary 6×6 seed1 solved **200/200** without a late 90k stall on an evaluation with **178/200 repeated start states**. These overlap measurements belong to the pilot checkpoints, not the fresh pack. See [the complete transfer record](../results.md#13-move-3b-doorkey-8x8-zero-retune-transfer--n200-behavioural-counterfactuals).
 

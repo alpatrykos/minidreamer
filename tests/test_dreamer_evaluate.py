@@ -159,3 +159,12 @@ def test_named_splits_route_exact_episode_range(monkeypatch, tmp_path, split, st
 def test_named_splits_reject_partial_or_conflicting_ranges(extra):
     with pytest.raises(SystemExit):
         main(["dreamer", "--checkpoint", "unused", "--split", "sealed", *extra])
+
+@pytest.mark.parametrize("threads, expected", [([], []), (["--threads", "1"], [1])])
+def test_cpu_thread_setting_is_opt_in(monkeypatch, threads, expected):
+    calls = []
+    monkeypatch.setattr("torch.set_num_threads", calls.append)
+    monkeypatch.setattr("minidreamer.evaluation.evaluate_dreamer_checkpoint",
+                        lambda *args, **kwargs: {"protocol": {}, "metrics": {}})
+    main(["dreamer", "--checkpoint", "unused", *threads])
+    assert calls == expected

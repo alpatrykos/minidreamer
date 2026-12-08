@@ -71,6 +71,13 @@ random_floor = { wins = 3, episodes = 200, win_rate_pct = 1.5 }
 reference_baselines = [{ name = "Random bootstrap, 20k steps", wins = 0, episodes = 32 }, { name = "Completed pilot seed 0, greedy", wins = 200, episodes = 200, split = "100..299" }]
 training = { hardware = "RunPod RTX 4090", pack_cost = 1.782206495, currency_or_unit = "USD", jobs_sharing_device = 3, equal_share_estimate = 0.59406883 }
 
+# Inspector grid only. The amended seven-checkpoint replay excludes this pilot.
+[doorkey_8x8.pilot]
+training_seed = 0
+hf_path = "artifacts/dreamer/doorkey_8x8_pilot/seed_0/checkpoints/dreamer_latest.pt"
+sha256 = "1c14fa2fbc80a8f272ac521a7f96f925b5c0e367391da6a81642cb84236105f4"
+evidence = "results/doorkey_counterfactual_n200.json"
+
 [doorkey_8x8.recorded_validation]
 n = 3
 greedy_pct = [100, 39, 79]

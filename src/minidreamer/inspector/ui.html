@@ -574,18 +574,22 @@
   .outcome-legend { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 9px 0 16px; }
   .outcome-legend span { display: inline-flex; align-items: center; gap: 5px; }
   .outcome-row { margin-bottom: 8px; }
-  .outcome-cells { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 2px; margin-top: 3px; }
-  .outcome-cell { display: inline-block; height: 8px; border: 0; padding: 0; border-radius: 2px; }
-  .outcome-legend i { width: 10px; }
-  .outcome-W { background: #45bba6; }
-  .outcome-S { background: #eab85b; }
-  .outcome-U { background: #677b9b; }
-  .outcome-cell.recorded { outline: 2px solid white; outline-offset: -1px; }
-  button.outcome-cell:hover, button.outcome-cell:focus-visible { background: white; outline: 2px solid var(--cyan); }
+  .outcome-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(30px, 1fr)); align-items: center; gap: 3px; margin: 4px 0; }
+  .outcome-cell { display: inline-grid; place-items: center; height: 13px; border: 0; padding: 0; border-radius: 2px; color: #0c1521; background: var(--outcome-color); font: bold 10px var(--mono); }
+  .outcome-W { --outcome-color: #45bba6; }
+  .outcome-S { --outcome-color: #eab85b; }
+  .outcome-U { --outcome-color: #899bb7; }
+  .outcome-legend i { width: 18px; }
+  .outcome-cell.recorded { outline: 2px solid white; outline-offset: -2px; }
+  .outcome-legend .recorded { color: var(--text); }
+  button.outcome-cell { height: 32px; font-size: 11px; }
+  button.outcome-cell:hover:not(:disabled), button.outcome-cell:focus-visible { background: var(--outcome-color); outline: 3px solid var(--cyan); outline-offset: 0; }
+  .outcome-row details { font-size: 12px; }
+  .outcome-row summary { cursor: pointer; }
+  .outcome-row details p { margin: 4px 0; }
   @media (max-width: 760px) { .outcome-groups { grid-template-columns: 1fr; } }
-  @media (max-width: 540px) {
-    .outcome-cells { grid-template-columns: repeat(25, minmax(0, 1fr)); gap: 3px; }
-    .outcome-cells .outcome-cell { height: 12px; }
+  @media (max-width: 540px), (pointer: coarse) {
+    button.outcome-cell { grid-column: span 2; min-height: 44px; }
   }
 </style>
 </head>
@@ -786,10 +790,10 @@
     <h2 id="outcome-title">All-Episodes Distribution Grid</h2>
     <div class="card-sub">Each row follows one greedy policy through validation seeds 100–299, from left to right, then top to bottom. Select a ringed episode to open its recording.</div>
     <div class="outcome-legend">
-      <span><i class="outcome-cell outcome-W"></i> Win</span>
-      <span><i class="outcome-cell outcome-S"></i> Miss · goal seen</span>
-      <span><i class="outcome-cell outcome-U"></i> Miss · goal unseen</span>
-      <span><i class="outcome-cell recorded"></i> Replay available</span>
+      <span><i class="outcome-cell outcome-W">W</i> Win</span>
+      <span><i class="outcome-cell outcome-S">S</i> Miss · goal seen</span>
+      <span><i class="outcome-cell outcome-U">U</i> Miss · goal unseen</span>
+      <span><i class="outcome-cell recorded" aria-hidden="true">▶</i> Replay available</span>
     </div>
     <div id="outcome-groups" class="outcome-groups"></div>
   </section>
@@ -1767,8 +1771,13 @@
         container.appendChild(label);
         const cells = document.createElement("div");
         cells.className = "outcome-cells";
+        const ranges = {W: [], S: [], U: []};
         Array.from(row.outcomes).forEach((code, offset) => {
           const seed = grid.seed_start + offset;
+          const runs = ranges[code];
+          const last = runs[runs.length - 1];
+          if (last && last[1] === seed - 1) last[1] = seed;
+          else runs.push([seed, seed]);
           const index = EMBEDDED.episodes.findIndex(ep => {
             const meta = ep.metadata || EMBEDDED.metadata;
             return ep.seed === seed && ep.policy === "greedy" && meta.env_id === group.env_id &&
@@ -1778,6 +1787,8 @@
           cell.className = "outcome-cell outcome-" + code + (index < 0 ? "" : " recorded");
           cell.title = group.title + " · train " + row.training_seed + " · episode " + seed +
             " · " + descriptions[code] + (index < 0 ? "" : " · Open replay");
+          cell.textContent = index < 0 ? code : "▶ " + code;
+          if (index < 0) cell.ariaHidden = "true"; // Seed ranges below give the text equivalent.
           if (index >= 0) {
             cell.type = "button";
             cell.ariaLabel = cell.title;
@@ -1793,6 +1804,17 @@
           cells.appendChild(cell);
         });
         container.appendChild(cells);
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Episode seeds by outcome";
+        details.appendChild(summary);
+        for (const [code, runs] of Object.entries(ranges)) {
+          const line = document.createElement("p");
+          const list = runs.map(([first, last]) => first === last ? first : first + "–" + last);
+          line.textContent = descriptions[code] + ": " + (list.join(", ") || "none");
+          details.appendChild(line);
+        }
+        container.appendChild(details);
         section.appendChild(container);
       }
       const misses = group.both_policy_misses;

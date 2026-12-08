@@ -20,12 +20,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     dreamer = subparsers.add_parser("dreamer", help="Evaluate a standalone Dreamer task policy on held-out seeds.")
     dreamer.add_argument("--checkpoint", type=Path, required=True)
     seeds = dreamer.add_mutually_exclusive_group()
-    seeds.add_argument("--split", choices=DREAMER_SPLITS, help="Evaluate all 200 seeds of a published split.")
+    seeds.add_argument("--split", choices=DREAMER_SPLITS, help="Replay all 200 seeds of a published split. Sealed scores are public; use fresh seeds for future selection.")
     seeds.add_argument("--seed-start", type=int, help="First seed for a custom range (default 100).")
     dreamer.add_argument("--episodes", type=int, default=200)
     dreamer.add_argument("--mode", choices=("greedy", "stoch", "both"), default="both")
     dreamer.add_argument("--env-id")
     dreamer.add_argument("--device", choices=("cpu", "cuda", "mps", "auto"), default="cpu")
+    dreamer.add_argument("--threads", type=int, help="CPU Torch threads (default: keep the runtime setting).")
     dreamer.add_argument("--torch-seed", type=int, default=0)
     dreamer.add_argument("--json-out", type=Path)
 
@@ -74,9 +75,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             or not 0 <= args.torch_seed < 2**63
         ):
             parser.error("episodes must be positive; episode seeds must fit [0, 2**31-1] and torch-seed [0, 2**63-1]")
-        if args.device == "cpu":
+        if args.threads is not None:
+            if args.threads < 1 or args.device != "cpu":
+                parser.error("--threads requires a positive count and --device cpu")
             import torch
-            torch.set_num_threads(1)
+            torch.set_num_threads(args.threads)
         payload = evaluate_dreamer_checkpoint(
             args.checkpoint, seed_start=args.seed_start, episodes=args.episodes,
             mode=args.mode, env_id=args.env_id, device=args.device, torch_seed=args.torch_seed,

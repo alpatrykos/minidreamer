@@ -1,12 +1,16 @@
 """Four fixed-threshold Field Guide probes on greedy, matched episode seeds."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
-from math import fsum
+from importlib.metadata import version
+from math import exp, fsum
 from pathlib import Path
+from platform import python_version
 from statistics import mean
 
+from gymnasium.error import Error as GymError
 import torch
 
 from .behavioural import rollout
@@ -17,8 +21,9 @@ LIMITS = (
     "trajectories can differ. Yellow covers both key and door.",
     "A high value on a keyless world or a failed masked search cannot identify the critic's "
     "mechanism. Masked FourRooms can still be solved.",
-    "Calibration averages can hide state-specific errors. Capped returns omit rewards after "
-    "the cap, and the critic may anticipate stochastic future actions.",
+    "Capped returns assign zero continuation at timeout. The critic was trained on true termination "
+    "and may anticipate stochastic actions. Longer failed searches add zero-return states; each "
+    "episode has equal weight and only the start-state gap is graded.",
     "Green-pixel visibility measures an opportunity to see the goal. It cannot establish why "
     "the policy missed it. Zero-reward share measures observed reward sparsity.",
     "One checkpoint cannot measure training-seed variance or distinguish layout memorization "
@@ -30,64 +35,101 @@ def win_rate(rows):
     return mean(row["solved"] for row in rows)
 
 
+def paired_drop(control, masked):
+    pairs = [(c["solved"], m["solved"]) for c, m in zip(control, masked, strict=True)]
+    losses = sum(c and not m for c, m in pairs)
+    gains = sum(m and not c for c, m in pairs)
+    # Under a symmetric paired null, the signs of the discordant episodes
+    # are fair coin flips. Hoeffding bounds their one-sided binomial tail.
+    net = losses - gains
+    bound = exp(-net**2 / (2 * (losses + gains))) if net > 0 else 1.0
+    return dict(losses=losses, gains=gains, net=net, sign_test_upper_bound=bound)
+
+
 def reliance_probe(normal, interventions):
+    n = len(normal)
     baseline = win_rate(normal)
     targets = {}
     for color, (masked, placebo) in interventions.items():
-        masked_rate, placebo_rate = win_rate(masked), win_rate(placebo)
-        # Compare with BOTH controls: an unusually successful placebo alone
-        # cannot establish that the mask impaired the baseline.
-        excess = min(baseline, placebo_rate) - masked_rate
+        comparisons = {name: paired_drop(control, masked)
+                       for name, control in (("normal", normal), ("placebo", placebo))}
+        net = min(pair["net"] for pair in comparisons.values())
         edited = sum(row["edited_decisions"] for row in masked)
+        placebo_rate = win_rate(placebo)
         if baseline == 0 or edited == 0:
-            verdict = "WARN"
-        elif excess >= .10 - 1e-12:
-            verdict = "PASS"
-        elif excess >= .02 - 1e-12:
-            verdict = "WARN"
+            verdict, finding = "WARN", "NO_BASELINE_WINS_OR_EXPOSURE"
+        elif placebo_rate == 0:
+            verdict, finding = "WARN", "PLACEBO_COLLAPSE"
+        elif 10 * net >= n and all(pair["sign_test_upper_bound"] <= .05 for pair in comparisons.values()):
+            verdict, finding = "PASS", "TARGET_SPECIFIC_DROP"
+        elif 50 * net >= n or n < 50:
+            verdict, finding = "WARN", "LIMITED_EVIDENCE"
         else:
-            verdict = "FAIL"
-        targets[color] = dict(verdict=verdict, masked_win_rate=masked_rate, placebo_win_rate=placebo_rate,
-                              excess_drop=excess, edited_decisions=edited)
+            verdict, finding = "FAIL", "NO_OBSERVED_SPECIFIC_DROP"
+        targets[color] = dict(verdict=verdict, finding=finding, masked_win_rate=win_rate(masked),
+                              placebo_win_rate=placebo_rate, comparisons=comparisons,
+                              excess_drop=net/n, edited_decisions=edited)
     verdict = max((t["verdict"] for t in targets.values()), key=("PASS", "WARN", "FAIL").index)
-    return dict(verdict=verdict, baseline_win_rate=baseline, targets=targets,
-                rule="PASS for >=10 pp below both controls, WARN for >=2 pp or no wins/exposure, else FAIL.")
+    return dict(verdict=verdict, episodes=n, baseline_win_rate=baseline, targets=targets,
+                rule="PASS for >=10 pp below both controls with paired sign-test bounds <=0.05. "
+                     "WARN for a >=2 pp drop, N<50, no baseline wins/exposure or zero placebo wins; else FAIL.")
 
 
-def blindness_probe(rows, condition):
-    # Exclude terminal states. FourRooms uses failed masked episodes only;
-    # every keyless DoorKey episode is eligible for the full 60-step window.
+def failure_window(rows):
     failed = [r for r in rows if not r["solved"] and r["steps"] >= 60]
     by_step = [mean(r["values"][t] for r in failed) for t in range(60)] if failed else []
+    return dict(eligible_failures=len(failed), v_by_step=by_step,
+                mean_v_60=mean(by_step) if by_step else None,
+                min_step_mean_v=min(by_step) if by_step else None)
+
+
+def blindness_probe(rows, *, unmasked=None):
+    window = failure_window(rows)
     rate = win_rate(rows)
-    blind = bool(by_step and min(by_step) >= .5 and (condition == "masked_failures" or rate == 0))
-    if blind:
-        verdict, finding = "FAIL", "CRITIC_BLINDNESS"
-    elif not by_step or mean(by_step) >= .5 or (condition == "keyless" and rate > 0):
-        verdict, finding = "WARN", "INCONCLUSIVE"
+    average = window["mean_v_60"]
+    comparison = {}
+    if unmasked is None:
+        condition = "keyless"
+        if average is None or rate > 0:
+            verdict, finding = "WARN", "INCONCLUSIVE"
+        elif window["min_step_mean_v"] >= .5:
+            verdict, finding = "FAIL", "CRITIC_BLINDNESS"
+        elif average >= .5:
+            verdict, finding = "WARN", "INCONCLUSIVE"
+        else:
+            verdict, finding = "PASS", "NO_SUSTAINED_HIGH_VALUE"
     else:
-        verdict, finding = "PASS", "NO_SUSTAINED_HIGH_VALUE"
+        condition = "masked_failures"
+        baseline = failure_window(unmasked)
+        reference = baseline["mean_v_60"]
+        comparison = dict(unmasked_failures=baseline, masked_minus_unmasked_mean_v=(
+            average - reference if average is not None and reference is not None else None))
+        if average is None or reference is None:
+            verdict, finding = "WARN", "INCONCLUSIVE"
+        elif average >= .5:
+            verdict, finding = "WARN", "HIGH_VALUE_DURING_FAILED_SEARCH"
+        else:
+            verdict, finding = "PASS", "NO_SUSTAINED_HIGH_VALUE"
     return dict(verdict=verdict, finding=finding, condition=condition, condition_win_rate=rate,
-                eligible_failures=len(failed), v_by_step=by_step, mean_v_60=mean(by_step) if by_step else None,
-                min_step_mean_v=min(by_step) if by_step else None,
-                rule="FAIL when the failed cohort mean V stays >=0.5 at every decision 0..59. "
-                     "WARN for a missing window, high window average alone, or a keyless win.")
+                **window, **comparison,
+                rule="FAIL only for zero keyless wins and a cohort mean V >=0.5 at every decision "
+                     "0..59. A high masked FourRooms failure average is descriptive (WARN).")
 
 
 def calibration_probe(rows, discount):
-    # Compare values and discounted Monte Carlo returns at exactly the same
-    # pre-action states, excluding the posterior after termination.
-    value_sum = return_sum = 0.0
-    decisions = 0
+    start_values, start_returns, episode_values, episode_returns_to_go = [], [], [], []
     for row in rows:
         rewards = row["rewards"]
-        value_sum += fsum(row["values"][:len(rewards)])
-        decisions += len(rewards)
+        returns_to_go = []
         future = 0.0
         for reward in reversed(rewards):
             future = reward + discount * future
-            return_sum += future
-    value, empirical = value_sum / decisions, return_sum / decisions
+            returns_to_go.append(future)
+        start_values.append(row["values"][0])
+        start_returns.append(future)
+        episode_values.append(mean(row["values"][:len(rewards)]))
+        episode_returns_to_go.append(mean(returns_to_go))
+    value, empirical = mean(start_values), mean(start_returns)
     error = abs(value - empirical)
     if not 0 <= value <= 1 or error >= .25:
         verdict = "FAIL"
@@ -95,10 +137,13 @@ def calibration_probe(rows, discount):
         verdict = "WARN"
     else:
         verdict = "PASS"
-    return dict(verdict=verdict, task_critic_V=value, mean_discounted_return_to_go=empirical,
-                mean_episode_return=mean(sum(r["rewards"]) for r in rows), discount=discount,
-                absolute_gap=error, r_max=1.0, decisions=decisions,
-                rule="FAIL for mean V outside [0,1] or absolute gap >=0.25, WARN for gap >=0.10.")
+    return dict(verdict=verdict, start_v=value, mean_discounted_episode_return=empirical,
+                absolute_start_gap=error, mean_episode_v=mean(episode_values),
+                mean_episode_return_to_go=mean(episode_returns_to_go),
+                mean_episode_return=mean(fsum(r["rewards"]) for r in rows), discount=discount,
+                r_max=1.0, decisions=sum(len(r["rewards"]) for r in rows),
+                rule="Each episode weighs equally. Grade V at reset against its discounted episode return. "
+                     "FAIL for mean start V outside [0,1] or absolute start gap >=0.25, WARN at >=0.10.")
 
 
 def bottleneck_probe(rows):
@@ -126,6 +171,9 @@ def diagnose(engine, episodes=50, seed_start=100, max_steps=200):
     doorkey = "DoorKey" in engine.env_id
     if not doorkey and "FourRooms" not in engine.env_id:
         raise ValueError(f"Unsupported diagnostic environment {engine.env_id}")
+    requested_max_steps = max_steps
+    native_max_steps = engine.config["env"].get("max_steps") or engine.env.unwrapped.max_steps
+    max_steps = min(requested_max_steps, native_max_steps)
     seeds = range(seed_start, seed_start + episodes)
 
     def collect(mode, cap):
@@ -137,11 +185,14 @@ def diagnose(engine, episodes=50, seed_start=100, max_steps=200):
         for color in (("green", "yellow") if doorkey else ("green",))
     }
     if doorkey:
-        blind = blindness_probe(collect("keyless", 60), "keyless")
+        blind = blindness_probe(collect("keyless", 60))
     else:
-        masked = interventions["green"][0] if max_steps >= 60 else collect("mask:green", 60)
-        blind = blindness_probe(masked, "masked_failures")
-    return dict(env_id=engine.env_id, episodes=episodes, seed_start=seed_start, max_steps=max_steps,
+        blind = blindness_probe(interventions["green"][0], unmasked=normal)
+    versions = {p: version(p) for p in ("minidreamer", "torch", "minigrid", "gymnasium", "numpy")}
+    versions["python"] = python_version()
+    return dict(schema_version=2, versions=versions,
+                env_id=engine.env_id, episodes=episodes, seed_start=seed_start, max_steps=max_steps,
+                requested_max_steps=requested_max_steps, native_max_steps=native_max_steps,
                 device=str(engine.device), policy="greedy", posterior_sample=False,
                 probes={"target_pixel_reliance": reliance_probe(normal, interventions),
                         "blind_critic": blind, "value_calibration": calibration_probe(normal, engine.discount),
@@ -160,29 +211,42 @@ def main(argv=None):
     if args.episodes < 1 or args.seed_start < 0 or args.seed_start + args.episodes > 2**31 or args.max_steps < 1:
         parser.error("Use positive episode and step counts and episode seeds in [0, 2**31-1].")
     torch.set_num_threads(1)
-    engine = DreamInspectorEngine(args.checkpoint, device=args.device, seed=args.seed_start)
     try:
-        report = diagnose(engine, args.episodes, args.seed_start, args.max_steps)
-    finally:
-        engine.close()
+        with closing(DreamInspectorEngine(args.checkpoint, device=args.device, seed=args.seed_start)) as engine:
+            report = diagnose(engine, args.episodes, args.seed_start, args.max_steps)
+    except (ValueError, GymError) as exc:
+        parser.error(str(exc))
     with args.checkpoint.open("rb") as stream:
         report["checkpoint_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-    print(f"{report['env_id']} · {args.episodes} greedy episodes from seed {args.seed_start} · CPU")
+    print(f"{report['env_id']} · {args.episodes} greedy episodes from seed {args.seed_start} · CPU · cap {report['max_steps']}")
     probes = report["probes"]
     pixel, blind = probes["target_pixel_reliance"], probes["blind_critic"]
     cal, control = probes["value_calibration"], probes["exploration_control"]
-    colors = ", ".join(f"{color} {v['masked_win_rate']:.0%} / {v['placebo_win_rate']:.0%} ({v['verdict']})"
-                       for color, v in pixel["targets"].items())
+    colors = ", ".join(
+        f"{color} {v['masked_win_rate']:.0%} / {v['placebo_win_rate']:.0%} "
+        f"({v['verdict']}, {v['finding']}, net lost vs normal/placebo "
+        f"{v['comparisons']['normal']['net']}/{v['comparisons']['placebo']['net']} of {pixel['episodes']})"
+        for color, v in pixel["targets"].items())
     window = "no full failed window" if blind["mean_v_60"] is None else (
-        f"mean V {blind['mean_v_60']:.3f}, lowest step mean {blind['min_step_mean_v']:.3f}"
+        f"{blind['eligible_failures']} failed windows, mean V {blind['mean_v_60']:.3f}, "
+        f"lowest step mean {blind['min_step_mean_v']:.3f}"
     )
+    if "unmasked_failures" in blind:
+        ref = blind["unmasked_failures"]
+        window += (f" · ordinary failures {ref['eligible_failures']}, "
+                   f"mean V {ref['mean_v_60']:.3f}, lowest step mean {ref['min_step_mean_v']:.3f}"
+                   if ref["mean_v_60"] is not None else " · no ordinary failed window")
+        delta = blind["masked_minus_unmasked_mean_v"]
+        if delta is not None:
+            window += f" · masked minus ordinary V {delta:+.3f}"
     conversion = control["success_given_goal_visible"]
     conversion_text = "n/a" if conversion is None else f"{conversion:.1%}"
     table = [
         ("Target pixels", pixel, f"Normal {pixel['baseline_win_rate']:.0%}. Mask / placebo wins: {colors}"),
         ("Blind critic", blind, f"{blind['finding']} · {blind['condition']} wins {blind['condition_win_rate']:.0%}"
-                               f" · {window} · {blind['eligible_failures']} failed windows"),
-        ("Value calibration", cal, f"V {cal['task_critic_V']:.3f} vs discounted return {cal['mean_discounted_return_to_go']:.3f}"
+                               f" · {window}"),
+        ("Value calibration", cal, f"start V {cal['start_v']:.3f} vs discounted episode return {cal['mean_discounted_episode_return']:.3f}"
+                                   f" · gap {cal['absolute_start_gap']:.3f} · episode-mean V / return-to-go {cal['mean_episode_v']:.3f} / {cal['mean_episode_return_to_go']:.3f}"
                                    f" · episode return {cal['mean_episode_return']:.3f} · R_max {cal['r_max']:.1f}"),
         ("Exploration / control", control, f"{control['finding']} · wins {control['win_rate']:.1%}, "
                                            f"goal seen {control['goal_visible_rate']:.1%}, wins given seen {conversion_text}, "

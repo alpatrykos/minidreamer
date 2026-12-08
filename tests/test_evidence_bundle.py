@@ -32,6 +32,12 @@ def test_reference_bars_and_provenance_match_episode_level_evidence():
     assert evidence["protocol"]["device"] == "cpu" and evidence["protocol"]["torch_seed"] == 0
     assert evidence["environments"].keys() == SEEDS.keys() == bars.keys() - {"meta"}
     recorded = json.loads((ROOT / "results/heldout_summary.json").read_text())["heldout_n200"]["win_rates_pct"]
+    notebook = (ROOT / "results.md").read_text()
+    amended_rows = re.findall(r"^\| ([345]) \| (greedy|stoch) \| (\d+) \|", notebook, re.M)
+    amended = {(int(seed), mode): int(wins) for seed, mode, wins in amended_rows}
+    supplementary = re.search(r"^\| 6×6 seed1, supplementary \|[^|]*\|[^|]*\| (\d+)/200 .*?\| (\d+)/200 ",
+                              notebook, re.M)
+    assert supplementary is not None
     for key, seeds in SEEDS.items():
         spec, env = bars[key], evidence["environments"][key]
         assert spec["training_seeds"] == [r["training_seed"] for r in env["checkpoints"]] == seeds
@@ -56,12 +62,12 @@ def test_reference_bars_and_provenance_match_episode_level_evidence():
                         assert outcomes.count("W") == result["wins"]
         for mode in ("greedy", "stoch"):
             if key == "fourrooms":
-                assert spec["recorded_validation"][mode+"_pct"] == recorded["best_"+mode]["exp5b2"]
+                historical_rates = recorded["best_"+mode]["exp5b2"]
             elif key == "doorkey_8x8":
-                assert spec["recorded_validation"][mode+"_pct"] == (
-                    [100, 39, 79] if mode == "greedy" else [100, 62, 100])
+                historical_rates = [amended[seed, mode] / 2 for seed in seeds]
             else:
-                assert spec["recorded_validation"][mode+"_pct"] == [100]
+                historical_rates = [int(supplementary.group(1 if mode == "greedy" else 2)) / 2]
+            assert spec["recorded_validation"][mode+"_pct"] == historical_rates == spec["validation"][mode+"_pct"]
             for split in ("validation", "sealed"):
                 rates = [row[split][mode]["wins"]/2 for row in env["checkpoints"]]
                 metric = env["summary"][split][mode]
@@ -77,6 +83,39 @@ def test_reference_bars_and_provenance_match_episode_level_evidence():
     assert (bars["doorkey_8x8"]["start_states"], bars["doorkey_8x8"]["layouts"]) == (20_400, 300)
     assert (bars["doorkey_6x6"]["start_states"], bars["doorkey_6x6"]["layouts"]) == (816, 36)
     assert (bars["fourrooms"]["start_states"], bars["fourrooms"]["layouts"]) == (8**4*260*259*4, 8**4*260)
+
+
+def test_published_replay_tables_and_readme_headlines_match_cpu_results():
+    envs = json.loads(SUMMARY.read_text())["environments"]
+    doc = (ROOT / "docs/replays.md").read_text()
+    readme = (ROOT / "README.md").read_text()
+    for key, label in (("fourrooms", "FourRooms Exp 5B-2"), ("doorkey_8x8", "DoorKey-8×8"),
+                       ("doorkey_6x6", "DoorKey-6×6")):
+        env = envs[key]
+        for c in env["checkpoints"]:
+            validation, sealed = (" / ".join(str(c[split][m]["wins"]) for m in ("greedy", "stoch"))
+                                  for split in ("validation", "sealed"))
+            assert (f"| {label} · {c['training_seed']} | {validation} | {validation} "
+                    f"| Exact win-count match | {sealed} |") in doc
+        if len(env["checkpoints"]) > 1:
+            cells = []
+            for split in ("validation", "sealed"):
+                for mode in ("greedy", "stoch"):
+                    rates = [100*c[split][mode]["win_rate"] for c in env["checkpoints"]]
+                    cells.append(f"{mean(rates):.2f} ± {stdev(rates):.2f}")
+            assert "| " + label + " | " + " | ".join(cells) + " |" in doc
+    four = envs["fourrooms"]["summary"]
+    headline_pages = (readme, doc, (ROOT / "results.md").read_text(), (ROOT / "docs/world_model_field_guide.md").read_text())
+    for mode in ("greedy", "stoch"):
+        val, sealed = (100*four[split][mode]["mean"] for split in ("validation", "sealed"))
+        comparison = f"{val:.1f}% → {sealed:.1f}% (−{val-sealed:.1f} pp)"
+        for page in headline_pages:
+            assert comparison in page
+    door = envs["doorkey_8x8"]["summary"]
+    assert " / ".join(f"{100*door['sealed'][mode]['mean']:.1f}%" for mode in ("greedy", "stoch")) in readme
+    assert " / ".join(f"{100*door['validation'][m]['mean']:.1f}% ± "
+                      f"{100*door['validation'][m]['sample_sd']:.1f} pp {name}"
+                      for m, name in (("greedy", "greedy"), ("stoch", "stochastic"))) in readme
 
 
 @pytest.fixture
@@ -119,15 +158,26 @@ def test_committed_grid_matches_validation_outcomes_and_exact_checkpoint_replays
     _, html, bundle = _committed_replay()
     grid = bundle["outcome_grid"]
     summary = json.loads(SUMMARY.read_text())
-    assert grid == build_outcome_grid(summary, grid["groups"][-1]["rows"][0]["outcomes"])
     assert [len(g["rows"]) for g in grid["groups"]] == [3, 3, 1, 1]
     assert "pilot" in grid["groups"][-1]["title"].lower()
     assert grid["seed_start"] == 100
-    assert grid["groups"][-1]["rows"][0]["outcomes"] == "W"*200
     assert "All-Episodes Distribution Grid" in html and len(html.encode()) < 3_500_000
     identities = {(g["env_id"], row["training_seed"]): row["outcomes"]
                   for g in grid["groups"] for row in g["rows"]}
-    assert len(identities) == 8
+    expected_grid = {(env["env_id"], c["training_seed"]): c["validation"]["greedy"]["outcomes"]
+                     for env in summary["environments"].values() for c in env["checkpoints"]}
+    bars = tomllib.loads((ROOT / "results/bars.toml").read_text())
+    pilot = bars["doorkey_8x8"]["pilot"]
+    env_id = bars["doorkey_8x8"]["env_id"]
+    source = json.loads((ROOT / pilot["evidence"]).read_text())
+    reference = source["checkpoints"][env_id]
+    assert pilot["sha256"] == reference["sha256"]
+    assert pilot["hf_path"] == "artifacts/dreamer/doorkey_8x8_pilot/seed_0/checkpoints/dreamer_latest.pt"
+    assert source["metadata"]["seed_start"] == grid["seed_start"]
+    native = reference["normal_native"]
+    assert native["wins"] == native["n"] == source["metadata"]["episodes"]
+    expected_grid[env_id, pilot["training_seed"]] = "W" * native["wins"]
+    assert identities == expected_grid
     for ep in bundle["episodes"]:
         meta = ep.get("metadata", bundle["metadata"])
         expected = "W" if ep["success"] else "S" if ep["ever_goal_visible"] else "U"

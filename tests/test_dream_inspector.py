@@ -96,12 +96,12 @@ def _make_discrete_twohot_checkpoint(tmp_path: Path) -> Path:
     return ckpt_path
 
 
-def _make_gaussian_mse_checkpoint(tmp_path: Path) -> Path:
+def _make_gaussian_mse_checkpoint(tmp_path: Path, env_id: str = "MiniGrid-FourRooms-v0") -> Path:
     torch.manual_seed(1)
     config: dict[str, Any] = {
         "project": {"name": "test-gaussian-mse", "seed": 1},
         "env": {
-            "id": "MiniGrid-FourRooms-v0",
+            "id": env_id,
             "resize": [64, 64],
             "normalize_obs": True,
             "rgb_partial_obs": True,
@@ -653,6 +653,8 @@ def _committed_replay():
 
 @pytest.mark.parametrize("source", ["src/minidreamer/inspector/ui.html", "docs/index.html"])
 @pytest.mark.parametrize("search,fragment,expected", [
+    ("", "#ep=109&step=3", [3, 3, 1, False]),
+    ("?ep=104", "", [5, 0, 1, False]),
     ("?ep=108&step=29&h=8&erase=1", "", [0, 29, 8, True]),
     ("", "#ep=106&step=48&h=999&erase=true", [2, 48, 15, False]),
     ("", "#?ep=100&step=19&h=-8&erase=true", [1, 19, 1, True]),
