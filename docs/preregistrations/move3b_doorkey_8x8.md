@@ -1,5 +1,7 @@
 # Move 3b: DoorKey-8x8 zero-retune pre-registration
 
+> Follow-up: [Move 3b amendment: pilot record and fresh seeds 3, 4, 5](move3b_doorkey_8x8_amendment.md).
+
 This document must be committed before launching the four-job pack below;
 its Git commit timestamp records the pre-registration. Preparation and checks
 are offline CPU only ($0 GPU, zero RunPod calls). A paid launch requires
