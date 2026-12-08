@@ -7,7 +7,7 @@ from typing import Sequence
 
 from minidreamer.config import load_config
 from minidreamer.data.replay_buffer import ReplayBuffer
-from minidreamer.evaluation import evaluate_random_policy, evaluate_world_model
+from minidreamer.evaluation import DREAMER_SPLITS, evaluate_random_policy, evaluate_world_model
 from minidreamer.envs.make_env import make_env_from_config
 from minidreamer.planning.evaluate_planner import evaluate_planner_with_diagnostics
 from minidreamer.serialization import load_world_model_checkpoint
@@ -19,7 +19,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     dreamer = subparsers.add_parser("dreamer", help="Evaluate a standalone Dreamer task policy on held-out seeds.")
     dreamer.add_argument("--checkpoint", type=Path, required=True)
-    dreamer.add_argument("--seed-start", type=int, default=100)
+    seeds = dreamer.add_mutually_exclusive_group()
+    seeds.add_argument("--split", choices=DREAMER_SPLITS, help="Evaluate all 200 seeds of a published split.")
+    seeds.add_argument("--seed-start", type=int, help="First seed for a custom range (default 100).")
     dreamer.add_argument("--episodes", type=int, default=200)
     dreamer.add_argument("--mode", choices=("greedy", "stoch", "both"), default="both")
     dreamer.add_argument("--env-id")
@@ -59,16 +61,28 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "dreamer":
         from minidreamer.evaluation import evaluate_dreamer_checkpoint
+        if args.split:
+            first, last = DREAMER_SPLITS[args.split]
+            if args.episodes != last - first + 1:
+                parser.error("--split requires the full 200 episodes; use --seed-start for a custom range")
+            args.seed_start = first
+        elif args.seed_start is None:
+            args.seed_start = 100
         if (
             args.episodes < 1 or args.seed_start < 0
             or args.seed_start + args.episodes > 2**31
             or not 0 <= args.torch_seed < 2**63
         ):
             parser.error("episodes must be positive; episode seeds must fit [0, 2**31-1] and torch-seed [0, 2**63-1]")
+        if args.device == "cpu":
+            import torch
+            torch.set_num_threads(1)
         payload = evaluate_dreamer_checkpoint(
             args.checkpoint, seed_start=args.seed_start, episodes=args.episodes,
             mode=args.mode, env_id=args.env_id, device=args.device, torch_seed=args.torch_seed,
         )
+        if args.split:
+            payload["protocol"]["split"] = args.split
         print(json.dumps(payload, indent=2, allow_nan=False))
         for mode, metrics in payload["metrics"].items():
             print(f"{mode}: {metrics['win_rate']:.1%} ({metrics['wins']}/{metrics['episodes']})")

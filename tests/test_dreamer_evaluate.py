@@ -141,3 +141,21 @@ def test_doorkey_evaluation_progress(tmp_path):
     for key in ("key_picked_rate", "door_opened_rate"):
         assert 0 <= metrics[key] <= 1
     assert isinstance(metrics["task_critic_V"], float)
+
+
+@pytest.mark.parametrize("split,start", [("validation", 100), ("sealed", 1000)])
+def test_named_splits_route_exact_episode_range(monkeypatch, tmp_path, split, start):
+    def fake(checkpoint, *, seed_start, episodes, **options):
+        assert (seed_start, episodes) == (start, 200)
+        assert options["device"] == "cpu" and options["mode"] == "both" and options["torch_seed"] == 0
+        return {"protocol": {"seed_start": seed_start}, "metrics": {}}
+    monkeypatch.setattr("minidreamer.evaluation.evaluate_dreamer_checkpoint", fake)
+    out = tmp_path / "out.json"
+    main(["dreamer", "--checkpoint", "unused", "--split", split, "--json-out", str(out)])
+    assert json.loads(out.read_text())["protocol"] == {"seed_start": start, "split": split}
+
+
+@pytest.mark.parametrize("extra", [("--episodes", "199"), ("--seed-start", "1000")])
+def test_named_splits_reject_partial_or_conflicting_ranges(extra):
+    with pytest.raises(SystemExit):
+        main(["dreamer", "--checkpoint", "unused", "--split", "sealed", *extra])

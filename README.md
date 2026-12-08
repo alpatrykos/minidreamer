@@ -4,7 +4,7 @@ MiniDreamer is a world-model microscope: an interactive Dream Inspector, a compa
 
 **[Open the Interactive Dream Inspector (no install)](https://alpatrykos.github.io/minidreamer/)**
 Try [erasing the goal at seed 108, step 29](https://alpatrykos.github.io/minidreamer/?ep=108&step=29&erase=1) and watch its predicted value fall.
-Explore **six recorded episodes**: FourRooms 108/100/106, DoorKey-8x8 109/102, and DoorKey-6x6 104.
+The validation grid shows every greedy episode. Six ringed cells open recordings from FourRooms, the 8×8 pilot and supplementary 6×6.
 For DoorKey, select **“Hold mask for whole episode”** and compare the normal and masked trajectories.
 The recorded DoorKey mask rollouts cover 80 steps; the behavioural evaluation below covers 200.
 
@@ -31,9 +31,9 @@ Fresh pre-registered training **seeds 3, 4, 5** reached **72.7% ± 31.0 pp greed
 Each latest checkpoint was evaluated on **N=200 held-out start-state recombinations**, seeds **100..299**; pilot seed0 is excluded.
 This is a small factored family: **20,400** full start states, **300** key/door layouts, **20** wall/door configurations, and a fixed goal cell.
 Held-out seeds do not mean unseen layouts: pilot seed0 had **177/200 novel start states**, but about **89%** of key/door layouts were seen in training.
-Exploration latency still varies: seed4 reached **39% greedy / 62% stochastic**; the random floor is **~2–5%**.
+Seed4 reached **39% greedy / 62% stochastic**. A uniform random policy won **3/200** validation episodes.
 The earlier Colab pilot is separate: **endpoint incomplete; Clear vs Partial undetermined**.
-Full evidence: [lab notebook](results.md), [FourRooms per-seed JSON](results/heldout_summary.json), and [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
+On sealed seeds **1000..1199**, mean greedy / stochastic success was **66.0% / 69.5%** for FourRooms and **72.8% / 86.5%** for amended DoorKey-8×8. [Recorded vs. CPU replay for all seven checkpoints](docs/replays.md) · [Reference bars and checkpoint hashes](results/bars.toml) · [Lab notebook](results.md) · [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
 
 ## Quick start
 
@@ -67,7 +67,7 @@ Reproduce the seed-0 result on CPU (**69.0% greedy / 74.5% stochastic**):
 minidreamer-evaluate dreamer --checkpoint dreamer_best.pt --seed-start 100 --episodes 200 --mode both
 ```
 
-Add `--json-out evaluation.json` to save the evaluation.
+Use `--split sealed` in place of `--seed-start 100 --episodes 200` for the published sealed replay. Run `minidreamer-diagnose --checkpoint dreamer_best.pt` for the [four Field Guide probes and verdict rules](docs/replays.md#run-the-field-guide-probes).
 
 ## Go further
 

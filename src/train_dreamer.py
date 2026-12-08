@@ -299,6 +299,7 @@ def evaluate_actor_critic(
     episodes: int | None = None,
     seed: int = 0,
     deterministic: bool = False,
+    include_outcomes: bool = False,
 ) -> dict[str, Any]:
     """Evaluate the latent actor policy live in the environment on clean true-return episodes."""
     eval_cfg = config.get("evaluation", {})
@@ -425,6 +426,11 @@ def evaluate_actor_critic(
         "ms_per_step": float(np.sum(total_episode_ms) / max(1.0, total_steps)),
         "inference_ms_per_step": float(np.sum(inference_episode_ms) / max(1.0, total_steps)),
     }
+    if include_outcomes:
+        metrics["outcomes"] = "".join(
+            "W" if won else "S" if visible else "U"
+            for won, visible in zip(successes, goal_visible_flags, strict=True)
+        )
     for action_idx in range(action_dim):
         metrics[f"action_frequency_{action_idx}"] = (
             float(action_counts[action_idx] / total_actions) if total_actions > 0 else 0.0

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>MiniDreamer · Interactive Dream Inspector</title>
 <style>
   :root {
@@ -565,6 +566,27 @@
     border-left: 3px solid var(--cyan);
     padding-left: 10px;
   }
+  #outcome-panel { margin: 12px 0; }
+  #outcome-panel[hidden] { display: none; }
+  #outcome-panel h2 { font-size: 15px; margin: 0 0 4px; }
+  #outcome-panel h3 { font-size: 13px; margin: 0 0 6px; }
+  .outcome-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 30px; }
+  .outcome-legend { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 9px 0 16px; }
+  .outcome-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .outcome-row { margin-bottom: 8px; }
+  .outcome-cells { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 2px; margin-top: 3px; }
+  .outcome-cell { display: inline-block; height: 8px; border: 0; padding: 0; border-radius: 2px; }
+  .outcome-legend i { width: 10px; }
+  .outcome-W { background: #45bba6; }
+  .outcome-S { background: #eab85b; }
+  .outcome-U { background: #677b9b; }
+  .outcome-cell.recorded { outline: 2px solid white; outline-offset: -1px; }
+  button.outcome-cell:hover, button.outcome-cell:focus-visible { background: white; outline: 2px solid var(--cyan); }
+  @media (max-width: 760px) { .outcome-groups { grid-template-columns: 1fr; } }
+  @media (max-width: 540px) {
+    .outcome-cells { grid-template-columns: repeat(25, minmax(0, 1fr)); gap: 3px; }
+    .outcome-cells .outcome-cell { height: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -759,6 +781,18 @@
       </div>
     </div>
   </div>
+
+  <section id="outcome-panel" class="card" hidden aria-labelledby="outcome-title">
+    <h2 id="outcome-title">All-Episodes Distribution Grid</h2>
+    <div class="card-sub">Each row follows one greedy policy through validation seeds 100–299, from left to right, then top to bottom. Select a ringed episode to open its recording.</div>
+    <div class="outcome-legend">
+      <span><i class="outcome-cell outcome-W"></i> Win</span>
+      <span><i class="outcome-cell outcome-S"></i> Miss · goal seen</span>
+      <span><i class="outcome-cell outcome-U"></i> Miss · goal unseen</span>
+      <span><i class="outcome-cell recorded"></i> Replay available</span>
+    </div>
+    <div id="outcome-groups" class="outcome-groups"></div>
+  </section>
 
   <!-- TELEMETRY ROW -->
   <div class="grid-telemetry">
@@ -1714,6 +1748,67 @@
     }, 240);
   }
 
+  function showOutcomeGrid(grid) {
+    if (!grid) return;
+    const descriptions = {W: "Win", S: "Miss · goal seen", U: "Miss · goal unseen"};
+    for (const group of grid.groups) {
+      const section = document.createElement("section");
+      const heading = document.createElement("h3");
+      heading.textContent = group.title;
+      section.appendChild(heading);
+      for (const row of group.rows) {
+        const container = document.createElement("div");
+        container.className = "outcome-row";
+        const label = document.createElement("span");
+        label.className = "meta-line";
+        const counts = Object.keys(descriptions).map(code => row.outcomes.split(code).length - 1);
+        label.textContent = "Train seed " + row.training_seed + " · " + counts[0] + " won · " +
+          counts[1] + " seen misses · " + counts[2] + " unseen misses";
+        container.appendChild(label);
+        const cells = document.createElement("div");
+        cells.className = "outcome-cells";
+        Array.from(row.outcomes).forEach((code, offset) => {
+          const seed = grid.seed_start + offset;
+          const index = EMBEDDED.episodes.findIndex(ep => {
+            const meta = ep.metadata || EMBEDDED.metadata;
+            return ep.seed === seed && ep.policy === "greedy" && meta.env_id === group.env_id &&
+              meta.training_seed === row.training_seed;
+          });
+          const cell = document.createElement(index < 0 ? "span" : "button");
+          cell.className = "outcome-cell outcome-" + code + (index < 0 ? "" : " recorded");
+          cell.title = group.title + " · train " + row.training_seed + " · episode " + seed +
+            " · " + descriptions[code] + (index < 0 ? "" : " · Open replay");
+          if (index >= 0) {
+            cell.type = "button";
+            cell.ariaLabel = cell.title;
+            cell.addEventListener("click", () => {
+              stopAutoPlay();
+              $("ep-select").value = String(index);
+              loadReplayStep(index, 0);
+              loadHeldRollout();
+              $("ep-select").focus();
+              $("controls-replay").scrollIntoView({block: "start"});
+            });
+          }
+          cells.appendChild(cell);
+        });
+        container.appendChild(cells);
+        section.appendChild(container);
+      }
+      const misses = group.both_policy_misses;
+      if (misses && misses.total) {
+        const caption = document.createElement("div");
+        caption.className = "card-sub";
+        caption.textContent = "Across greedy and stochastic policies, " + misses.unseen + "/" +
+          misses.total + " failures (" + (100 * misses.unseen / misses.total).toFixed(1) +
+          "%) never saw the goal. The grid shows greedy episodes.";
+        section.appendChild(caption);
+      }
+      $("outcome-groups").appendChild(section);
+    }
+    $("outcome-panel").hidden = false;
+  }
+
   // ---------- EVENT WIRING ----------
   $("hold-mask").addEventListener("change", loadHeldRollout);
   $("hold-scrub").addEventListener("input", renderHeldFrame);
@@ -1773,6 +1868,7 @@
       'Shortcuts: <span class="kbd">←</span>/<span class="kbd">→</span> Prev/Next step · ' +
       '<span class="kbd">P</span> Play/Pause · <span class="kbd">G</span> Toggle Counterfactual Mask';
     if (EMBEDDED && EMBEDDED.episodes && EMBEDDED.episodes.length) {
+      showOutcomeGrid(EMBEDDED.outcome_grid);
       const sel = $("ep-select");
       EMBEDDED.episodes.forEach((ep, idx) => {
         const opt = document.createElement("option");

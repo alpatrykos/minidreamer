@@ -1,0 +1,546 @@
+{
+  "schema_version": 1,
+  "prices_as_of": "2026-12-08",
+  "gpu_cost_usd": 0,
+  "hf_repo": "PatrykT/minidreamer",
+  "hf_revision": "ec158d2d0c7a87112b226c8601a51e593d7f8695",
+  "protocol": {
+    "splits": {
+      "validation": [
+        100,
+        299
+      ],
+      "sealed": [
+        1000,
+        1199
+      ]
+    },
+    "episodes_per_mode": 200,
+    "torch_seed": 0,
+    "device": "cpu",
+    "threads_per_checkpoint": 1,
+    "posterior_sample": false,
+    "versions": {
+      "torch": "2.11.0",
+      "minigrid": "3.0.0",
+      "gymnasium": "1.0.0",
+      "numpy": "2.4.4"
+    },
+    "rates": "fractions; sample_sd across training seeds, ddof=1",
+    "outcomes": "validation episode order: W win, S miss with green goal seen, U miss without"
+  },
+  "environments": {
+    "fourrooms": {
+      "env_id": "MiniGrid-FourRooms-v0",
+      "checkpoints": [
+        {
+          "training_seed": 0,
+          "hf_path": "artifacts/dreamer/exp5b2/seed_0/checkpoints/dreamer_best.pt",
+          "sha256": "cc164c902d48e8bc4c28a525b69e1401f4cb0dcbd9fb19b74ccb184ec6a11e0d",
+          "validation": {
+            "greedy": {
+              "win_rate": 0.69,
+              "wins": 138,
+              "episodes": 200,
+              "mean_return": 0.48484498262405396,
+              "goal_visible_rate": 0.715,
+              "success_given_goal_visible": 0.965034965034965,
+              "mean_episode_length": 53.79499816894531,
+              "no_op_rate": 0.040895994051491774,
+              "outcomes": "WWWWWWUUWWSWUWUUWWUWWUWWWWUWUWWUUWWWWWUUWWWUUWWWUWWWUUWUWWWWWWWWWWWWWWWUUWWWWWUWWUWUWUWWWWWWWUWWWWUWUUWWWUUWWWWWUWWWSWWUWUWWUUWSUUWWWWWWUWUWWWUWWWWUUWWUUWUWWWWWUWWSWWWSWWWWUWUWUWUWWWWWUWUWWWUWWWWUWUWU"
+            },
+            "stoch": {
+              "win_rate": 0.745,
+              "wins": 149,
+              "episodes": 200,
+              "mean_return": 0.4990750253200531,
+              "goal_visible_rate": 0.79,
+              "success_given_goal_visible": 0.9430379746835443,
+              "mean_episode_length": 52.82500076293945,
+              "no_op_rate": 0.09749171793658305,
+              "outcomes": "WWWWWWWWWWWSUWWUWWUWWUUWWWWUUWSWUWWWWWUUWWWUUWWWWWWWUWWUWWWWWWWWWWWWWWWUWWWWWWUWWUWWWUWWWWWWWUWSWWSWUUUWWUUWWWWWWWWWWWWUWUWSUUWSUWWWWWWWSWWWWWWWWUWUUWWUUWUWWWWWUWWSWWWWWWWWUWUWWWWWWWWWUWUWWWSWWWWUWUWW"
+            }
+          },
+          "max_steps": 100,
+          "env_steps": 100037,
+          "sealed": {
+            "greedy": {
+              "win_rate": 0.63,
+              "wins": 126,
+              "episodes": 200,
+              "mean_return": 0.43924498558044434,
+              "goal_visible_rate": 0.68,
+              "success_given_goal_visible": 0.9264705882352942,
+              "mean_episode_length": 58.19499969482422,
+              "no_op_rate": 0.03806168914855228
+            },
+            "stoch": {
+              "win_rate": 0.67,
+              "wins": 134,
+              "episodes": 200,
+              "mean_return": 0.4445500075817108,
+              "goal_visible_rate": 0.745,
+              "success_given_goal_visible": 0.8993288590604027,
+              "mean_episode_length": 58.04999923706055,
+              "no_op_rate": 0.09638242894056848
+            }
+          }
+        },
+        {
+          "training_seed": 1,
+          "hf_path": "artifacts/dreamer/exp5b2/seed_1/checkpoints/dreamer_best.pt",
+          "sha256": "47852d8f91328a785fb923e2b27c4ce97e304adb514170a8045475dbbae7e7be",
+          "validation": {
+            "greedy": {
+              "win_rate": 0.715,
+              "wins": 143,
+              "episodes": 200,
+              "mean_return": 0.5099350214004517,
+              "goal_visible_rate": 0.75,
+              "success_given_goal_visible": 0.9533333333333334,
+              "mean_episode_length": 51.28499984741211,
+              "no_op_rate": 0.0659062103929024,
+              "outcomes": "WWUWUWWUWWUWWWWUWWWUWWWUWWWUWUWWWWWWWWUUWUUUUWWWWUWUUWUUWWWWWWWWUWWUWWWWWWWWWWWWWUWUWWUWWWWWWWWWWUWWUWWWWWUWWWWSWWUWSUUUWWUSWSWWWWUUUWWWWWWUWWUUWWWSUWWWSWUUWWWWUWWWWUWWWWWWWWWUWUWWWWWUSWWWWWWWWUWUWUWW"
+            },
+            "stoch": {
+              "win_rate": 0.76,
+              "wins": 152,
+              "episodes": 200,
+              "mean_return": 0.518530011177063,
+              "goal_visible_rate": 0.795,
+              "success_given_goal_visible": 0.9559748427672956,
+              "mean_episode_length": 50.83000183105469,
+              "no_op_rate": 0.11922093252016525,
+              "outcomes": "WWUWWUWUWWSWUWWWWWWWWWWUWWWWWUWWUWWWWWUWWUWWUWWWWUWUUWUWWWWWWWWWUWWWWWWWWWWWWWWWWWWUWWUWWWWWWWWWWUSWUWWWWUWWUUWWWWWWWUUWWWUUWWWWWWUWUWWWWWWSWWWWWWWWUUWUSWWUWUWWSWWUUWWUWWWWWWWUWWSWWWWUSWUWWWWWWUWUWWWW"
+            }
+          },
+          "max_steps": 100,
+          "env_steps": 100027,
+          "sealed": {
+            "greedy": {
+              "win_rate": 0.7,
+              "wins": 140,
+              "episodes": 200,
+              "mean_return": 0.504520058631897,
+              "goal_visible_rate": 0.73,
+              "success_given_goal_visible": 0.958904109589041,
+              "mean_episode_length": 51.720001220703125,
+              "no_op_rate": 0.07327919566898686
+            },
+            "stoch": {
+              "win_rate": 0.685,
+              "wins": 137,
+              "episodes": 200,
+              "mean_return": 0.4784049987792969,
+              "goal_visible_rate": 0.71,
+              "success_given_goal_visible": 0.9647887323943662,
+              "mean_episode_length": 54.45500183105469,
+              "no_op_rate": 0.12257827564043708
+            }
+          }
+        },
+        {
+          "training_seed": 2,
+          "hf_path": "artifacts/dreamer/exp5b2/seed_2/checkpoints/dreamer_best.pt",
+          "sha256": "c0e58b47b3753d6767520a6177a2588886adf39b059276c38a1dbb4c49dddd4a",
+          "validation": {
+            "greedy": {
+              "win_rate": 0.695,
+              "wins": 139,
+              "episodes": 200,
+              "mean_return": 0.48853999376296997,
+              "goal_visible_rate": 0.735,
+              "success_given_goal_visible": 0.9455782312925171,
+              "mean_episode_length": 53.439998626708984,
+              "no_op_rate": 0.14867140718562874,
+              "outcomes": "WWWWWWWWWWWWUWUWWWUUWWWWWWUWWSSWUWWWWWWUWUWWUWWWWUWWWWWUUWWWWWWWWUWUWWUWWWWUUWWWWWWUUSUWWWWSWWUWWWUUUWUUWUWWWWSUUWUWWWWWUUWSWWWWWWWWUWWWWWWWWWWWWWWWUWWUSWUUWUUWUWWWUWWWWWWUUUUWUWWUWUWWWWWWSUWUWUWWWWUU"
+            },
+            "stoch": {
+              "win_rate": 0.715,
+              "wins": 143,
+              "episodes": 200,
+              "mean_return": 0.48928001523017883,
+              "goal_visible_rate": 0.75,
+              "success_given_goal_visible": 0.9533333333333334,
+              "mean_episode_length": 53.58000183105469,
+              "no_op_rate": 0.20408734602463607,
+              "outcomes": "WWUWWWWWWWWWUUUWWWUUWWUWWWSWWWSUUWWWWWWUWUWWUWWWWUWWUWWSUWWWWWWWWUWWWWUWUWWWUWWWWWWUUSUWWWWUWWUWWUUWUWUUWUWWUWUWUWUWWWWWWUSWWWWWWWWWWWWWWWWWWWWWWWWSWWWUWWUWWUUWUWWWWWWWWWSUUUUWUWWUWUWWWWWWWUWUWUWWWWWW"
+            }
+          },
+          "max_steps": 100,
+          "env_steps": 100077,
+          "sealed": {
+            "greedy": {
+              "win_rate": 0.65,
+              "wins": 130,
+              "episodes": 200,
+              "mean_return": 0.4662650227546692,
+              "goal_visible_rate": 0.675,
+              "success_given_goal_visible": 0.9629629629629629,
+              "mean_episode_length": 55.415000915527344,
+              "no_op_rate": 0.16204998646575836
+            },
+            "stoch": {
+              "win_rate": 0.73,
+              "wins": 146,
+              "episodes": 200,
+              "mean_return": 0.5018050074577332,
+              "goal_visible_rate": 0.755,
+              "success_given_goal_visible": 0.9668874172185431,
+              "mean_episode_length": 52.35499954223633,
+              "no_op_rate": 0.20275045363384586
+            }
+          }
+        }
+      ],
+      "summary": {
+        "validation": {
+          "greedy": {
+            "n": 3,
+            "mean": 0.7,
+            "sample_sd": 0.013228756555322964
+          },
+          "stoch": {
+            "n": 3,
+            "mean": 0.74,
+            "sample_sd": 0.02291287847477922
+          }
+        },
+        "sealed": {
+          "greedy": {
+            "n": 3,
+            "mean": 0.66,
+            "sample_sd": 0.03605551275463986
+          },
+          "stoch": {
+            "n": 3,
+            "mean": 0.6950000000000001,
+            "sample_sd": 0.031224989991991955
+          }
+        }
+      }
+    },
+    "doorkey_8x8": {
+      "env_id": "MiniGrid-DoorKey-8x8-v0",
+      "checkpoints": [
+        {
+          "training_seed": 3,
+          "hf_path": "artifacts/dreamer/doorkey_8x8_seeds345/seed_3/checkpoints/dreamer_latest.pt",
+          "sha256": "06e2a1323b9c3e8a850979787b4731d542a4a90982ae2c5c529447fcec7079ba",
+          "validation": {
+            "greedy": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9713124632835388,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 20.399999618530273,
+              "no_op_rate": 0.10465686274509804,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.8899075303884113,
+              "outcomes": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+            },
+            "stoch": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9695265889167786,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 21.670000076293945,
+              "no_op_rate": 0.14559298569450854,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.8862948061465997,
+              "outcomes": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+            }
+          },
+          "max_steps": 640,
+          "env_steps": 100020,
+          "sealed": {
+            "greedy": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9713758230209351,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 20.354999542236328,
+              "no_op_rate": 0.10464259395725865,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.8903911880502768
+            },
+            "stoch": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9697164297103882,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 21.53499984741211,
+              "no_op_rate": 0.150452751335036,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.887011240039039
+            }
+          }
+        },
+        {
+          "training_seed": 4,
+          "hf_path": "artifacts/dreamer/doorkey_8x8_seeds345/seed_4/checkpoints/dreamer_latest.pt",
+          "sha256": "d5acee10cef87e3451b6d1d01501c102058620788dcb54cf21d875f7fe855a95",
+          "validation": {
+            "greedy": {
+              "win_rate": 0.39,
+              "wins": 78,
+              "episodes": 200,
+              "mean_return": 0.3753046691417694,
+              "goal_visible_rate": 0.445,
+              "success_given_goal_visible": 0.8764044943820225,
+              "mean_episode_length": 400.8500061035156,
+              "no_op_rate": 0.03144567793438942,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 0.445,
+              "task_critic_V": 0.700054655806507,
+              "outcomes": "UUUUSWSWWSUUWUWUWWWWWUWWWWWUUUUWWUWUUUSWUUWUWUUWWWUSUSUWUWUUWUUWWUWWWUUUUUWUWUUUWWUUWUWUWUUWUUUUUUUWWWWUUSUWUUWWWWWUWUUWUWUWUUUUUUUWUWUUWSUUUUSUUUUUUUWWUUUWUUSWUWSUWUUUUUUUWWUWUWUUUUWWWUWUWUUWUWWWWWUU"
+            },
+            "stoch": {
+              "win_rate": 0.62,
+              "wins": 124,
+              "episodes": 200,
+              "mean_return": 0.5530202984809875,
+              "goal_visible_rate": 0.695,
+              "success_given_goal_visible": 0.8920863309352518,
+              "mean_episode_length": 290.8299865722656,
+              "no_op_rate": 0.08422446102534126,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 0.695,
+              "task_critic_V": 0.716610031637755,
+              "outcomes": "UUWSSWSWWWSWWUWSWWWWWUWWWWWSWWWWWWWWWWWWWWWUWWUWWWSWWWWWUWWUWUWWWUUWWUUUWUWUWUSUWWUUWUWSWWUWUSUWUUUWWWWWWSUWUSWWWWWUWUWWUWUWSUUUSUUWWWUWWUUUUUWUUUWUWUWWUWUWUWWWUWSUWWUUWUWUWWUWWWWWWWWWWWWWWWWWUWWWWWWU"
+            }
+          },
+          "max_steps": 640,
+          "env_steps": 100492,
+          "sealed": {
+            "greedy": {
+              "win_rate": 0.365,
+              "wins": 73,
+              "episodes": 200,
+              "mean_return": 0.35180237889289856,
+              "goal_visible_rate": 0.39,
+              "success_given_goal_visible": 0.9358974358974359,
+              "mean_episode_length": 415.7850036621094,
+              "no_op_rate": 0.02121288646776579,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 0.39,
+              "task_critic_V": 0.6955852586687452
+            },
+            "stoch": {
+              "win_rate": 0.6,
+              "wins": 120,
+              "episodes": 200,
+              "mean_return": 0.5333507657051086,
+              "goal_visible_rate": 0.695,
+              "success_given_goal_visible": 0.8633093525179856,
+              "mean_episode_length": 303.3949890136719,
+              "no_op_rate": 0.08279635458725423,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 0.695,
+              "task_critic_V": 0.7198702881978987
+            }
+          }
+        },
+        {
+          "training_seed": 5,
+          "hf_path": "artifacts/dreamer/doorkey_8x8_seeds345/seed_5/checkpoints/dreamer_latest.pt",
+          "sha256": "b99ade4d32373372875ff9442a705781aa377894132698829fd53dbde94a5682",
+          "validation": {
+            "greedy": {
+              "win_rate": 0.79,
+              "wins": 158,
+              "episodes": 200,
+              "mean_return": 0.7604264616966248,
+              "goal_visible_rate": 0.965,
+              "success_given_goal_visible": 0.8186528497409327,
+              "mean_episode_length": 155.42999267578125,
+              "no_op_rate": 0.10589976195071736,
+              "key_picked_rate": 0.995,
+              "door_opened_rate": 0.965,
+              "task_critic_V": 0.8851168728956943,
+              "outcomes": "WWWWWWWWWWWSWWWWSWWWWWWSWWSWSWSWWWWWWSWWSSWWSWWWSWWWSWSWWUWUUWWWWWWWWWWWWWSWWWWWWWWWWSWWWWWUWWWSWWWWWSUSWWWWWWWWWWWWWWSWWWWWWWWSWWWWWWWWWWWWWSWWWWSWSWWWWWWWWWSSWWWWWSWWWWSWWUWSSWSWWSWWSSWWUSWWWWWWWWSW"
+            },
+            "stoch": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9302078485488892,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 49.630001068115234,
+              "no_op_rate": 0.12512593189603063,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.8794937780456824,
+              "outcomes": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+            }
+          },
+          "max_steps": 640,
+          "env_steps": 100092,
+          "sealed": {
+            "greedy": {
+              "win_rate": 0.82,
+              "wins": 164,
+              "episodes": 200,
+              "mean_return": 0.7892453074455261,
+              "goal_visible_rate": 0.98,
+              "success_given_goal_visible": 0.8367346938775511,
+              "mean_episode_length": 137.07000732421875,
+              "no_op_rate": 0.08710877653753557,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 0.98,
+              "task_critic_V": 0.8897648852881382
+            },
+            "stoch": {
+              "win_rate": 0.995,
+              "wins": 199,
+              "episodes": 200,
+              "mean_return": 0.9374774098396301,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 0.995,
+              "mean_episode_length": 44.10499954223633,
+              "no_op_rate": 0.11551978233760343,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.87538124219372
+            }
+          }
+        }
+      ],
+      "summary": {
+        "validation": {
+          "greedy": {
+            "n": 3,
+            "mean": 0.7266666666666667,
+            "sample_sd": 0.3098924544633724
+          },
+          "stoch": {
+            "n": 3,
+            "mean": 0.8733333333333333,
+            "sample_sd": 0.2193931022920578
+          }
+        },
+        "sealed": {
+          "greedy": {
+            "n": 3,
+            "mean": 0.7283333333333333,
+            "sample_sd": 0.3272740951149867
+          },
+          "stoch": {
+            "n": 3,
+            "mean": 0.865,
+            "sample_sd": 0.22951034835057005
+          }
+        }
+      }
+    },
+    "doorkey_6x6": {
+      "env_id": "MiniGrid-DoorKey-6x6-v0",
+      "checkpoints": [
+        {
+          "training_seed": 1,
+          "hf_path": "artifacts/dreamer/doorkey_6x6/seed_1/checkpoints/dreamer_latest.pt",
+          "sha256": "be8f16700adf7692886394a306bb35325dd873d0f8fd93c544887995cdd82099",
+          "validation": {
+            "greedy": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9688000679016113,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 12.479999542236328,
+              "no_op_rate": 0.16025641025641027,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.933531980149639,
+              "outcomes": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+            },
+            "stoch": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9655249714851379,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 13.789999961853027,
+              "no_op_rate": 0.21936185641769398,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.9328397199716838,
+              "outcomes": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+            }
+          },
+          "max_steps": 360,
+          "env_steps": 100028,
+          "sealed": {
+            "greedy": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9680375456809998,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 12.78499984741211,
+              "no_op_rate": 0.15682440359796637,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.9317842756671555
+            },
+            "stoch": {
+              "win_rate": 1.0,
+              "wins": 200,
+              "episodes": 200,
+              "mean_return": 0.9650625586509705,
+              "goal_visible_rate": 1.0,
+              "success_given_goal_visible": 1.0,
+              "mean_episode_length": 13.975000381469727,
+              "no_op_rate": 0.21252236135957067,
+              "key_picked_rate": 1.0,
+              "door_opened_rate": 1.0,
+              "task_critic_V": 0.9314573586733482
+            }
+          }
+        }
+      ],
+      "summary": {
+        "validation": {
+          "greedy": {
+            "n": 1,
+            "mean": 1.0,
+            "sample_sd": null
+          },
+          "stoch": {
+            "n": 1,
+            "mean": 1.0,
+            "sample_sd": null
+          }
+        },
+        "sealed": {
+          "greedy": {
+            "n": 1,
+            "mean": 1.0,
+            "sample_sd": null
+          },
+          "stoch": {
+            "n": 1,
+            "mean": 1.0,
+            "sample_sd": null
+          }
+        }
+      }
+    }
+  }
+}
