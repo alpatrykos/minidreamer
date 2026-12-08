@@ -67,8 +67,16 @@ def test_published_demo_integrity(tmp_path):
     html = path.read_text()
     assert not re.search(r'<(?:script|link)[^>]+(?:https?:)?//', html, re.I)
     data = json.loads(re.search(r'<script id="minidreamer-replay-data" type="application/json">(.*?)</script>', html, re.S)[1])
-    assert [ep["seed"] for ep in data["episodes"]] == [108, 100, 106]
-    win, other, miss = data["episodes"]
+    if data.get("encoding") == "gzip-base64":
+        import gzip
+        import base64
+        data = json.loads(gzip.decompress(base64.b64decode(data["payload"])))
+    assert [ep["seed"] for ep in data["episodes"]] == [108, 100, 106, 109, 102, 104]
+    win, other, miss = data["episodes"][:3]
+    for ep, length in zip(data["episodes"][3:], (22, 28, 13)):
+        assert ep["success"] and ep["length"] == length
+        assert set(ep["persistent_rollouts"]) == {"green", "yellow"}
+        assert len(ep["steps"][0]["normal"]["dream"]["sampled_branches"]) == 3
     assert win["success"] and other["success"]
     assert win["best_counterfactual_v_drop"]["delta_v_task"] < -0.3
     assert not miss["success"] and not miss["ever_goal_visible"]

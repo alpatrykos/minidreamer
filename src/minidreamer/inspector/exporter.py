@@ -2,10 +2,30 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Iterable
+import base64
+import io
+from PIL import Image
 
 from minidreamer.inspector.engine import DreamInspectorEngine, mask_observation
 from minidreamer.inspector.ui import render_inspector_html
 
+
+def compact_replay_images(value):
+    """Keep observations intact; store decoded model imagery at 32px for hosting."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in ("frame_png", "recon_png") and child:
+                image = Image.open(io.BytesIO(base64.b64decode(child)))
+                if image.width > 32:
+                    image = image.resize((32, 32), Image.Resampling.NEAREST)
+                    buf = io.BytesIO()
+                    image.save(buf, format="PNG", optimize=True)
+                    value[key] = base64.b64encode(buf.getvalue()).decode()
+            else:
+                compact_replay_images(child)
+    elif isinstance(value, list):
+        for child in value:
+            compact_replay_images(child)
 
 def _compact_branch_for_export(branch: dict[str, Any]) -> dict[str, Any]:
     """Shrink JSON precision of dense probability matrices while preserving exact visual fidelity."""
@@ -37,6 +57,8 @@ def record_episode_for_export(
     dream_stride: int | None = None,
     quantize_colors: int = 16,
     counterfactual_on_goal_visible: bool = True,
+    persistent_targets: Iterable[str] = (),
+    persistent_max_steps: int = 80,
 ) -> dict[str, Any]:
     """Roll out one episode on CPU and capture compact step snapshots + counterfactuals."""
     if max_steps < 1:
@@ -125,6 +147,9 @@ def record_episode_for_export(
         "counterfactual_step_count": len(cf_steps),
         "best_counterfactual_v_drop": best_cf_drop,
         "steps": raw_steps,
+        "metadata": engine.metadata(),
+        "persistent_rollouts": {target: engine.rollout_persistent_mask(seed, target, persistent_max_steps)
+                                for target in persistent_targets},
     }
 
 
@@ -138,6 +163,8 @@ def export_standalone_html(
     horizon: int = 15,
     dream_stride: int | None = None,
     quantize_colors: int = 16,
+    persistent_targets: Iterable[str] = (),
+    persistent_max_steps: int = 80,
 ) -> dict[str, Any]:
     """Export curated episodes into a single zero-dependency interactive HTML file."""
     seed_list = [int(s) for s in seeds]
@@ -158,6 +185,8 @@ def export_standalone_html(
                 horizon=horizon,
                 dream_stride=dream_stride,
                 quantize_colors=quantize_colors,
+                persistent_targets=persistent_targets,
+                persistent_max_steps=persistent_max_steps,
             )
             episodes.append(ep)
 
@@ -166,6 +195,7 @@ def export_standalone_html(
             "metadata": engine.metadata(),
             "episodes": episodes,
         }
+        compact_replay_images(bundle)
         html_text = render_inspector_html(mode="replay", embedded_data=bundle)
     finally:
         engine.top_down_tile_size = prev_tile_size

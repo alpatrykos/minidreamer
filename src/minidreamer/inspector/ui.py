@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import gzip
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +24,12 @@ def render_inspector_html(
         if embedded_data is None:
             raise ValueError("embedded_data is required when mode='replay'.")
         # Escape '<', '>', and '&' so embedded JSON can never trigger HTML5 script/comment breakouts.
+        raw = json.dumps(embedded_data, separators=(",", ":"), allow_nan=False)
+        if len(raw) > 500_000:
+            raw = json.dumps({"encoding": "gzip-base64", "payload": base64.b64encode(
+                gzip.compress(raw.encode(), mtime=0)).decode()}, separators=(",", ":"))
         serialized = (
-            json.dumps(embedded_data, separators=(",", ":"), allow_nan=False)
+            raw
             .replace("<", "\\u003c")
             .replace(">", "\\u003e")
             .replace("&", "\\u0026")

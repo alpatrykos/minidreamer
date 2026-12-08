@@ -1,0 +1,550 @@
+{
+  "metadata": {
+    "device": "cpu",
+    "gpu_cost_usd": 0,
+    "policy": "greedy",
+    "posterior": "deterministic",
+    "seed_start": 100,
+    "episodes": 200,
+    "max_steps": 200,
+    "keyless_steps": 60,
+    "sighting_consecutive_steps": 2,
+    "native_baseline": true,
+    "cpu_workers": 4,
+    "placebo": "Rounded mean colour-mask area on eligible normal frames; compact achromatic patch; same-area single-step controls",
+    "teleport": "First lexicographic empty left-room cell at Manhattan distance >=2, excluding agent",
+    "elapsed_seconds": 254.9005292499205
+  },
+  "checkpoints": {
+    "MiniGrid-DoorKey-6x6-v0": {
+      "checkpoint": "/Users/patryktargosinski/minidreamer/artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey6x6_seed1/checkpoints/dreamer_latest.pt",
+      "sha256": "be8f16700adf7692886394a306bb35325dd873d0f8fd93c544887995cdd82099",
+      "native_max_steps": 360,
+      "normal_native": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 12.48
+      },
+      "persistent_placebo_pixels": 60,
+      "normal": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 12.48
+      },
+      "persistent_yellow_pre_pickup": {
+        "n": 200,
+        "wins": 7,
+        "win_rate": 0.035,
+        "key_picked_rate": 0.035,
+        "door_opened_rate": 0.035,
+        "mean_steps": 195.2
+      },
+      "persistent_yellow_post_pickup": {
+        "n": 200,
+        "wins": 110,
+        "win_rate": 0.55,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 0.55,
+        "mean_steps": 96.325
+      },
+      "persistent_green_whole_episode": {
+        "n": 200,
+        "wins": 0,
+        "win_rate": 0.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 200.0
+      },
+      "persistent_placebo_whole_episode": {
+        "n": 200,
+        "wins": 198,
+        "win_rate": 0.99,
+        "key_picked_rate": 0.99,
+        "door_opened_rate": 0.99,
+        "mean_steps": 14.555
+      },
+      "memory_hold": {
+        "n": 200,
+        "wins": 99,
+        "win_rate": 0.495,
+        "key_picked_rate": 0.575,
+        "door_opened_rate": 0.495,
+        "mean_steps": 106.83,
+        "eligible_n": 104,
+        "memory_hold_key_pickup_rate": 0.18269230769230768,
+        "picked_new_count": 0,
+        "visited_old_count": 0
+      },
+      "teleport": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 14.725,
+        "eligible_n": 104,
+        "memory_hold_key_pickup_rate": 1.0,
+        "picked_new_count": 104,
+        "visited_old_count": 44
+      },
+      "keyless": {
+        "n": 200,
+        "wins": 0,
+        "win_rate": 0.0,
+        "key_picked_rate": 0.0,
+        "door_opened_rate": 0.0,
+        "mean_steps": 60.0,
+        "v_task_by_step": {
+          "0": 0.8536819377541542,
+          "10": 0.8328334233164787,
+          "20": 0.8330809336900711,
+          "40": 0.8296296724677086,
+          "60": 0.829155198931694
+        },
+        "mean_v_task_60": 0.8329867061128219
+      },
+      "single_step": {
+        "yellow_pre_pickup_all": {
+          "n": 598,
+          "delta_v_mean": -0.02057605363852204,
+          "delta_v_median": -0.02094513177871704,
+          "tv_mean": 0.45019356829527357,
+          "action_flip_rate": 0.4414715719063545,
+          "transitions": {
+            "forward -> right": 17,
+            "pickup -> left": 55,
+            "pickup -> forward": 95,
+            "right -> left": 19,
+            "right -> toggle": 10,
+            "pickup -> right": 22,
+            "left -> forward": 4,
+            "left -> toggle": 10,
+            "forward -> left": 18,
+            "left -> right": 12,
+            "right -> forward": 2
+          }
+        },
+        "placebo_yellow_pre_pickup_all": {
+          "n": 598,
+          "delta_v_mean": 0.0014054077524803953,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.03183266892065575,
+          "action_flip_rate": 0.020066889632107024,
+          "transitions": {
+            "right -> toggle": 2,
+            "right -> forward": 7,
+            "forward -> pickup": 1,
+            "left -> forward": 1,
+            "forward -> left": 1
+          }
+        },
+        "key_removal_yellow_pre_pickup_all": {
+          "n": 558,
+          "delta_v_mean": -0.026220218896011296,
+          "delta_v_median": -0.022969752550125122,
+          "tv_mean": 0.44202652804319426,
+          "action_flip_rate": 0.43010752688172044,
+          "transitions": {
+            "forward -> right": 15,
+            "pickup -> left": 55,
+            "pickup -> forward": 107,
+            "right -> toggle": 7,
+            "left -> right": 9,
+            "right -> left": 14,
+            "forward -> left": 10,
+            "pickup -> right": 17,
+            "left -> forward": 3,
+            "forward -> pickup": 1,
+            "right -> forward": 2
+          }
+        },
+        "yellow_post_pickup": {
+          "n": 1873,
+          "delta_v_mean": -0.0011447760362518196,
+          "delta_v_median": 4.190206527709961e-05,
+          "tv_mean": 0.022799329188431316,
+          "action_flip_rate": 0.011211959423384944,
+          "transitions": {
+            "forward -> right": 7,
+            "right -> left": 6,
+            "forward -> left": 8
+          }
+        },
+        "placebo_yellow_post_pickup": {
+          "n": 1873,
+          "delta_v_mean": -8.21224712650851e-05,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.0030216713582259516,
+          "action_flip_rate": 0.0,
+          "transitions": {}
+        },
+        "green_goal_visible": {
+          "n": 1096,
+          "delta_v_mean": -0.005888812135170846,
+          "delta_v_median": -0.0019899606704711914,
+          "tv_mean": 0.16541490606907552,
+          "action_flip_rate": 0.15328467153284672,
+          "transitions": {
+            "forward -> toggle": 41,
+            "forward -> done": 61,
+            "forward -> drop": 44,
+            "forward -> left": 22
+          }
+        },
+        "placebo_green_goal_visible": {
+          "n": 1096,
+          "delta_v_mean": -1.85801164947287e-05,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.0018853229052794207,
+          "action_flip_rate": 0.0,
+          "transitions": {}
+        },
+        "yellow_pre_pickup_key_only": {
+          "n": 193,
+          "delta_v_mean": -0.0199156042207708,
+          "delta_v_median": -0.02392178773880005,
+          "tv_mean": 0.42783302781558136,
+          "action_flip_rate": 0.40414507772020725,
+          "transitions": {
+            "pickup -> forward": 13,
+            "forward -> right": 5,
+            "pickup -> left": 30,
+            "right -> left": 9,
+            "forward -> left": 5,
+            "pickup -> right": 11,
+            "left -> right": 5
+          }
+        },
+        "placebo_yellow_pre_pickup_key_only": {
+          "n": 193,
+          "delta_v_mean": 0.0012280731003519168,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.02535188777994731,
+          "action_flip_rate": 0.02072538860103627,
+          "transitions": {
+            "right -> forward": 4
+          }
+        },
+        "key_removal_yellow_pre_pickup_key_only": {
+          "n": 193,
+          "delta_v_mean": -0.019921120893152268,
+          "delta_v_median": -0.023926496505737305,
+          "tv_mean": 0.4356264871282146,
+          "action_flip_rate": 0.41968911917098445,
+          "transitions": {
+            "pickup -> forward": 14,
+            "forward -> right": 5,
+            "pickup -> left": 32,
+            "right -> left": 9,
+            "forward -> left": 5,
+            "pickup -> right": 11,
+            "left -> right": 5
+          }
+        }
+      }
+    },
+    "MiniGrid-DoorKey-8x8-v0": {
+      "checkpoint": "/Users/patryktargosinski/minidreamer/artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey8x8_seed0/checkpoints/dreamer_latest.pt",
+      "sha256": "1c14fa2fbc80a8f272ac521a7f96f925b5c0e367391da6a81642cb84236105f4",
+      "native_max_steps": 640,
+      "normal_native": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 20.55
+      },
+      "persistent_placebo_pixels": 56,
+      "normal": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 20.55
+      },
+      "persistent_yellow_pre_pickup": {
+        "n": 200,
+        "wins": 0,
+        "win_rate": 0.0,
+        "key_picked_rate": 0.0,
+        "door_opened_rate": 0.0,
+        "mean_steps": 200.0
+      },
+      "persistent_yellow_post_pickup": {
+        "n": 200,
+        "wins": 58,
+        "win_rate": 0.29,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 0.29,
+        "mean_steps": 150.35
+      },
+      "persistent_green_whole_episode": {
+        "n": 200,
+        "wins": 0,
+        "win_rate": 0.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 200.0
+      },
+      "persistent_placebo_whole_episode": {
+        "n": 200,
+        "wins": 125,
+        "win_rate": 0.625,
+        "key_picked_rate": 0.985,
+        "door_opened_rate": 0.625,
+        "mean_steps": 88.505
+      },
+      "memory_hold": {
+        "n": 200,
+        "wins": 25,
+        "win_rate": 0.125,
+        "key_picked_rate": 0.125,
+        "door_opened_rate": 0.125,
+        "mean_steps": 177.12,
+        "eligible_n": 175,
+        "memory_hold_key_pickup_rate": 0.0,
+        "picked_new_count": 0,
+        "visited_old_count": 0
+      },
+      "teleport": {
+        "n": 200,
+        "wins": 200,
+        "win_rate": 1.0,
+        "key_picked_rate": 1.0,
+        "door_opened_rate": 1.0,
+        "mean_steps": 24.09,
+        "eligible_n": 175,
+        "memory_hold_key_pickup_rate": 1.0,
+        "picked_new_count": 175,
+        "visited_old_count": 56
+      },
+      "keyless": {
+        "n": 200,
+        "wins": 0,
+        "win_rate": 0.0,
+        "key_picked_rate": 0.0,
+        "door_opened_rate": 0.0,
+        "mean_steps": 60.0,
+        "v_task_by_step": {
+          "0": 0.7885608345270156,
+          "10": 0.7771587854623795,
+          "20": 0.7753491738438606,
+          "40": 0.7769022271037102,
+          "60": 0.7759738114476203
+        },
+        "mean_v_task_60": 0.7773555710464716
+      },
+      "single_step": {
+        "yellow_pre_pickup_all": {
+          "n": 1042,
+          "delta_v_mean": -0.027845056466543745,
+          "delta_v_median": -0.025789469480514526,
+          "tv_mean": 0.5256305608295433,
+          "action_flip_rate": 0.5633397312859885,
+          "transitions": {
+            "pickup -> forward": 42,
+            "forward -> left": 242,
+            "left -> right": 11,
+            "pickup -> left": 106,
+            "right -> toggle": 2,
+            "forward -> right": 81,
+            "pickup -> right": 57,
+            "toggle -> left": 4,
+            "left -> forward": 2,
+            "done -> left": 1,
+            "forward -> done": 2,
+            "right -> left": 15,
+            "pickup -> done": 1,
+            "pickup -> toggle": 3,
+            "right -> forward": 5,
+            "right -> done": 3,
+            "forward -> toggle": 3,
+            "left -> toggle": 5,
+            "left -> pickup": 1,
+            "toggle -> right": 1
+          }
+        },
+        "placebo_yellow_pre_pickup_all": {
+          "n": 1042,
+          "delta_v_mean": 0.002980000512842482,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.07115682604836189,
+          "action_flip_rate": 0.07005758157389635,
+          "transitions": {
+            "pickup -> right": 1,
+            "forward -> right": 7,
+            "left -> forward": 12,
+            "right -> toggle": 2,
+            "forward -> pickup": 5,
+            "forward -> done": 2,
+            "forward -> toggle": 2,
+            "right -> forward": 4,
+            "forward -> left": 3,
+            "pickup -> forward": 5,
+            "toggle -> forward": 2,
+            "left -> right": 9,
+            "right -> left": 5,
+            "left -> toggle": 12,
+            "left -> pickup": 2
+          }
+        },
+        "key_removal_yellow_pre_pickup_all": {
+          "n": 928,
+          "delta_v_mean": -0.03249369992007469,
+          "delta_v_median": -0.02898794412612915,
+          "tv_mean": 0.5260368751371751,
+          "action_flip_rate": 0.5549568965517241,
+          "transitions": {
+            "pickup -> left": 97,
+            "pickup -> forward": 53,
+            "forward -> left": 208,
+            "pickup -> right": 55,
+            "right -> left": 18,
+            "forward -> done": 1,
+            "forward -> right": 68,
+            "done -> left": 1,
+            "pickup -> toggle": 3,
+            "right -> forward": 2,
+            "right -> done": 3,
+            "forward -> toggle": 2,
+            "toggle -> left": 2,
+            "toggle -> forward": 1,
+            "left -> right": 1
+          }
+        },
+        "yellow_post_pickup": {
+          "n": 2966,
+          "delta_v_mean": -0.006237335467933403,
+          "delta_v_median": -0.0015991926193237305,
+          "tv_mean": 0.14205424545402026,
+          "action_flip_rate": 0.1294672960215779,
+          "transitions": {
+            "forward -> right": 170,
+            "right -> left": 21,
+            "forward -> left": 141,
+            "toggle -> drop": 5,
+            "pickup -> right": 1,
+            "right -> forward": 4,
+            "left -> forward": 3,
+            "drop -> right": 1,
+            "toggle -> left": 4,
+            "drop -> left": 11,
+            "left -> drop": 7,
+            "right -> drop": 6,
+            "pickup -> left": 2,
+            "forward -> toggle": 1,
+            "toggle -> right": 1,
+            "done -> left": 1,
+            "left -> right": 5
+          }
+        },
+        "placebo_yellow_post_pickup": {
+          "n": 2966,
+          "delta_v_mean": 0.0014292685590076512,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.04830150485267349,
+          "action_flip_rate": 0.045853000674308836,
+          "transitions": {
+            "left -> toggle": 75,
+            "pickup -> toggle": 3,
+            "right -> toggle": 16,
+            "right -> forward": 16,
+            "drop -> toggle": 7,
+            "left -> forward": 4,
+            "forward -> left": 3,
+            "right -> left": 3,
+            "right -> drop": 3,
+            "left -> pickup": 2,
+            "drop -> forward": 1,
+            "forward -> toggle": 1,
+            "pickup -> forward": 1,
+            "forward -> pickup": 1
+          }
+        },
+        "green_goal_visible": {
+          "n": 1094,
+          "delta_v_mean": -0.01814171225104951,
+          "delta_v_median": -0.00828137993812561,
+          "tv_mean": 0.18322543832710758,
+          "action_flip_rate": 0.13985374771480805,
+          "transitions": {
+            "forward -> done": 42,
+            "forward -> pickup": 77,
+            "forward -> toggle": 34
+          }
+        },
+        "placebo_green_goal_visible": {
+          "n": 1094,
+          "delta_v_mean": 0.0001894110844383728,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.0014233928063856285,
+          "action_flip_rate": 0.0,
+          "transitions": {}
+        },
+        "yellow_pre_pickup_key_only": {
+          "n": 444,
+          "delta_v_mean": -0.03082045617404285,
+          "delta_v_median": -0.02807861566543579,
+          "tv_mean": 0.5801465424080012,
+          "action_flip_rate": 0.6216216216216216,
+          "transitions": {
+            "forward -> left": 103,
+            "pickup -> left": 64,
+            "pickup -> right": 37,
+            "pickup -> forward": 12,
+            "right -> left": 10,
+            "forward -> right": 40,
+            "pickup -> done": 1,
+            "pickup -> toggle": 3,
+            "right -> forward": 1,
+            "right -> done": 3,
+            "toggle -> left": 2
+          }
+        },
+        "placebo_yellow_pre_pickup_key_only": {
+          "n": 444,
+          "delta_v_mean": 0.00044629031473451906,
+          "delta_v_median": 0.0,
+          "tv_mean": 0.03563329008505428,
+          "action_flip_rate": 0.02927927927927928,
+          "transitions": {
+            "forward -> pickup": 2,
+            "toggle -> forward": 1,
+            "left -> forward": 3,
+            "forward -> right": 2,
+            "pickup -> forward": 2,
+            "right -> forward": 2,
+            "left -> pickup": 1
+          }
+        },
+        "key_removal_yellow_pre_pickup_key_only": {
+          "n": 444,
+          "delta_v_mean": -0.030935984071310575,
+          "delta_v_median": -0.028192609548568726,
+          "tv_mean": 0.5799737827779478,
+          "action_flip_rate": 0.6193693693693694,
+          "transitions": {
+            "forward -> left": 104,
+            "pickup -> left": 64,
+            "pickup -> right": 37,
+            "pickup -> forward": 13,
+            "right -> left": 10,
+            "forward -> right": 38,
+            "pickup -> toggle": 3,
+            "right -> forward": 1,
+            "right -> done": 3,
+            "toggle -> left": 2
+          }
+        }
+      }
+    }
+  }
+}

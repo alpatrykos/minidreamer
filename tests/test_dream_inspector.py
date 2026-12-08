@@ -644,7 +644,11 @@ def _committed_replay():
     root = Path(__file__).resolve().parents[1]
     html = (root / "docs/index.html").read_text()
     raw = re.search(r'<script id="minidreamer-replay-data" type="application/json">(.*?)</script>', html, re.S)[1]
-    return root, html, json.loads(raw)
+    bundle = json.loads(raw)
+    if bundle.get("encoding") == "gzip-base64":
+        import gzip
+        bundle = json.loads(gzip.decompress(base64.b64decode(bundle["payload"])))
+    return root, html, bundle
 
 
 @pytest.mark.parametrize("source", ["src/minidreamer/inspector/ui.html", "docs/index.html"])
@@ -707,7 +711,7 @@ def test_committed_deep_link_evidence_and_standalone_hygiene(tmp_path):
     from minidreamer.inspector.ui import render_inspector_html
 
     _, html, bundle = _committed_replay()
-    assert [ep["seed"] for ep in bundle["episodes"]] == [108, 100, 106]
+    assert [ep["seed"] for ep in bundle["episodes"]] == [108, 100, 106, 109, 102, 104]
     assert html == render_inspector_html(mode="replay", embedded_data=bundle)
     assert len(html.encode()) <= 3_000_000
     assert not re.search(r'(?:src|href)\s*=\s*["\']https?://', html, re.I)
