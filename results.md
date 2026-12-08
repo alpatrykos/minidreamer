@@ -1,8 +1,8 @@
 # Experimental Results
 
-> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3` or `Empty-8x8`. Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and unseen held-out `N=200` (`seeds 100..299`, `N=600` pooled episodes across 3 training seeds). Multi-seed confirmation covers **`3` training seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1**, and **Exp 4b**, and **`2` training seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). Primary comparisons use **per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds**; within-checkpoint episode-level paired McNemar tests in detailed tables evaluate fixed checkpoints across `N=600` episodes and do **not** establish across-seed statistical significance over `n=3` training seeds. Raw per-seed held-out metrics are committed in [results/heldout_summary.json](results/heldout_summary.json), and trained checkpoints are published at `https://huggingface.co/PatrykT/minidreamer`. The original frozen reference run remains untouched under `artifacts/world_model/`.
+> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3`, `Empty-8x8`, or `DoorKey` (Section 13). Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and unseen held-out `N=200` (`seeds 100..299`, `N=600` pooled episodes across 3 training seeds). Multi-seed confirmation covers **`3` training seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1**, and **Exp 4b**, and **`2` training seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). Primary comparisons use **per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds**; within-checkpoint episode-level paired McNemar tests in detailed tables evaluate fixed checkpoints across `N=600` episodes and do **not** establish across-seed statistical significance over `n=3` training seeds. Raw per-seed held-out metrics are committed in [results/heldout_summary.json](results/heldout_summary.json), and trained checkpoints are published at `https://huggingface.co/PatrykT/minidreamer`. The original frozen reference run remains untouched under `artifacts/world_model/`.
 >
-> **Scope & Baseline Caveats:** PPO (`14.0%`) is a single untuned, memoryless `100k` baseline on a partially observable task. FourRooms-specific world-model settings (`recon_chroma_weight=50`, `beta_recon=100`, `done_pos_weight=20`, `positive_sequence_fraction=0.25`, `binary_reward_target=true`, and restricted-action bootstrap fallback) were carried forward from `Exp 2/3` and have not yet been re-ablated on `Exp 5B-2` or tested on a second environment.
+> **Scope & Baseline Caveats:** PPO (`14.0%`) is a single untuned, memoryless `100k` baseline on a partially observable task. FourRooms-specific world-model settings (`recon_chroma_weight=50`, `beta_recon=100`, `done_pos_weight=20`, `positive_sequence_fraction=0.25`, `binary_reward_target=true`, and restricted-action bootstrap fallback) were carried forward from `Exp 2/3` and have not yet been re-ablated on `Exp 5B-2` in isolation; the combined recipe is now tested on DoorKey in Section 13, with the forced bootstrap collection-policy substitution.
 
 ---
 
@@ -507,3 +507,110 @@ The original PlaNet-style world-model baseline completed on `2026-04-21` on Appl
   - 3× GPU-Packed Multi-Seed Pack (`exp4b_seed1`, `exp4b_seed2`, `baseline_seed1`): `artifacts/dreamer_fourrooms_3seed_pack_runpod/`
   - Exp 5B-1 3× GPU-Packed Discrete `32×32` Categorical RSSM Pack (`seed_0`, `seed_1`, `seed_2`): `artifacts/dreamer_fourrooms_exp5b1_3seed_runpod/`
   - Exp 5B-2 3× GPU-Packed DreamerV3 Stabilization Pack (`seed_0`, `seed_1`, `seed_2`): `artifacts/dreamer_fourrooms_exp5b2_3seed_runpod/`
+
+## 13. Move 3b: DoorKey-8x8 Zero-Retune Transfer & N=200 Behavioural Counterfactuals
+
+### Registered endpoint: fresh seeds 3, 4, 5 only
+
+The [amendment](docs/preregistrations/move3b_doorkey_8x8_amendment.md) was committed at `24c5dee51d7327a6d5f33c74cc169a7e2fb08279` before launch. The completed pack trained from `ec59cec256ff7fa733f8cec7beb6b7969c3d3fe8`, using the frozen [DoorKey-8x8 config](configs/dreamer/doorkey_8x8_exp5b2_zero_retune.yaml) and inherited Exp 5B-2 settings. Zero retuning retains the preregistered forced bootstrap-policy substitution: random fallback enables pickup/toggle required by DoorKey. MiniDreamer is a Dreamer-style agent with selected DreamerV3 stabilization components, not full official DreamerV3.
+
+Each `dreamer_latest.pt` was evaluated on CPU with the standalone task policy, **N=200 episodes, held-out seeds 100..299**, native 640-step limit, greedy primary and stochastic secondary. All three jobs reached the 100k step budget with normal overshoot, no censoring, retry, or top-up. Best and latest model/actor weights were bit-identical for each seed, so duplicate best evaluation was skipped. **Pilot seed0 is excluded from all headline aggregates.**
+
+| Policy | Mean success ± sample SD (ddof=1), n=3 | Seeds >30% | Registered verdict |
+|:---|---:|---:|:---|
+| Greedy, primary | **72.67% ± 30.99 pp** | 3/3 | **Clear zero-retune transfer** |
+| Stochastic | **87.33% ± 21.94 pp** | 3/3 | **Clear zero-retune transfer** |
+
+Both means exceed 50%, with all three seeds above 30%. The greedy spread is **31.0 pp**, and seed4 remains at **39% greedy / 62% stochastic**: the threshold verdict does not establish reliability across a broader task family. The random floor is **~2–5%**. Exploration latency varies substantially; the first post-bootstrap winning collection batches ended at the steps below (these are not exact first-win episode steps).
+
+| Seed | Latest steps | Bootstrap wins | First post-bootstrap winning batch end | Final replay wins / episodes | Final WM loss | Numeric / log NaN or Inf |
+|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 100,020 | 1 | 51,430 | 427/545 | 1.388978 | 0/0 |
+| 4 | 100,492 | 1 | 34,231 | 24/174 | 1.243148 | 0/0 |
+| 5 | 100,092 | 0 | 71,786 | 148/280 | 1.455964 | 0/0 |
+
+| Seed | Policy | Wins / 200 | Success | Mean return | Key pickup | Door opening | Goal visible | Success given visible | Mean length | V_task |
+|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | greedy | 200 | 100.0% | 0.971312 | 100.0% | 100.0% | 100.0% | 100.000% | 20.40 | 0.889908 |
+| 3 | stoch | 200 | 100.0% | 0.969527 | 100.0% | 100.0% | 100.0% | 100.000% | 21.67 | 0.886295 |
+| 4 | greedy | 78 | 39.0% | 0.375305 | 100.0% | 44.5% | 44.5% | 87.640% | 400.85 | 0.700055 |
+| 4 | stoch | 124 | 62.0% | 0.553020 | 100.0% | 69.5% | 69.5% | 89.209% | 290.83 | 0.716610 |
+| 5 | greedy | 158 | 79.0% | 0.760426 | 99.5% | 96.5% | 96.5% | 81.865% | 155.43 | 0.885117 |
+| 5 | stoch | 200 | 100.0% | 0.930208 | 100.0% | 100.0% | 100.0% | 100.000% | 49.63 | 0.879494 |
+
+After the initial RTX 4090 stockout, the owner explicitly authorized cross-GPU fallback, a deviation from the amendment's hardware restriction. The first RTX 4090 rung in the successful invocation was actually allocated: pod `wlvueplcq0d773`, **$0.89/hour**, **7,208.925 seconds** allocation, **~$1.78 estimated spend** ($1.782206495). No A5000/A40 was used. This is a ledger-duration estimate, not an invoice-confirmed charge. The report records one invocation, zero retries, zero Colab calls, verified teardown, zero active instances and zero open ledger entries afterward. GPU telemetry averaged 74.625% across 224 unweighted samples including idle/startup. All 25 synced files initially had mode 0666 and were corrected locally to 0600; no replay was synced. This documentation/upload close-out spends **$0 GPU** and makes no RunPod/Colab calls.
+
+### What held-out means here
+
+DoorKey-8x8 has **20,400 distinct full start states** (agent cell/heading, key and door), **300 distinct (key, door) layouts**, **20 wall/door configurations**, and a **fixed goal cell**. Held-out seeds test start-state recombinations, not 200 strictly unseen layouts. Fable's pilot seed0 audit found **177/200 novel start states**, but **178/200 (~89%) seen key/door layouts** and 200/200 seen wall/door configurations; its 22 new key/door arrangements were all solved. These are pilot overlap counts, not measured overlap for seeds 3–5. Sub-goals are usually inside the 7×7 view, so this is limited generalization within a small factored family. Episodes longer than imagination horizon 15 are an observation consistent with value bootstrapping, not a discovery about the algorithm.
+
+### Separate wall-capped Colab pilot and supplementary 6×6
+
+The earlier four-job L4 pack at `328fae3c2a6c1e3943573b73207ca7011e86724c`, session `minidreamer-colab-20261207T172317Z`, is **endpoint incomplete; Clear vs Partial undetermined**. Hardware deviated from RTX 4090 to L4; the 240-minute cap reserved 15 minutes for sync, stopping jobs at 225 minutes. Total allocation was 234.49 minutes / **9.80 CU**, status `budget_stopped`, exit 1, teardown verified. Failing agents take 640-step episodes, so slower learning caused slower collection/evaluation and outcome-dependent censoring. No mean/SD is computed across mismatched checkpoint steps, and no pilot observation enters the fresh-pack aggregate. Seed1's 8.5% stochastic result is near its early untrained level, not evidence of partial learning. Replay was not retained, so faithful resumption is impossible; replacing only censored seeds would select on outcome.
+
+| Pilot job | Training steps reached | Evaluated checkpoint steps | Greedy wins | Stochastic wins | Status |
+|:---|---:|---:|---:|---:|:---|
+| 8×8 seed0 | 100,015 | 100,015 (latest) | 200/200 (100%) | 200/200 (100%) | Complete |
+| 8×8 seed1 | 91,565 | 86,048 (newest synced) | 1/200 (0.5%) | 17/200 (8.5%) | Wall-censored |
+| 8×8 seed2 | 93,959 | 91,578 (newest synced) | 122/200 (61%) | 150/200 (75%) | Wall-censored |
+| 6×6 seed1, supplementary | 100,028 | 100,028 (latest) | 200/200 (100%) | 200/200 (100%) | Complete |
+
+The supplementary 6×6 seed1 had **zero late 90k stall**, mean length **12.48 greedy / 13.79 stochastic**, mean return **0.9688 / 0.9655**, and key pickup, door opening, goal visibility and success given visibility all **100%**. Its mean `V_task` was **0.9335 / 0.9328**. The evaluation contains **178/200 (~89%) repeated full start states** in a space of only 816 starts and 36 key/door layouts; it is not strong evidence of unseen-layout generalization. Pilot 8×8 seed0 mean lengths were **20.55 / 21.59**.
+
+### N=200 behavioural counterfactuals: the value meter's blind spot
+
+The [machine-readable results](results/doorkey_counterfactual_n200.json) and [CPU evaluator](scripts/eval_doorkey_counterfactuals.py) diagnose the saved **pilot 6×6 seed1 and 8×8 seed0** latest checkpoints, not seeds 3–5. Evaluator implementation: `abc2c2f22723c288c5fc0d811df5b90897d48baf`; portable-path/Inspector corrections: `bafd005006ed723d9eb91e4d691842c004930c2d`; merged source: `ec59cec256ff7fa733f8cec7beb6b7969c3d3fe8`.
+
+All conditions use N=200 seeds 100..299, deterministic greedy actions/posteriors on CPU. **Protocol deviations:** persistent interventions stop at 200 actions, versus native limits 360/640; `normal_native` is the separate native-limit baseline. Keyless worlds stop at 60 actions, not the native limit. Placebos use a compact non-object patch; teleport uses the first lexicographic empty left-room cell at Manhattan distance ≥2, rather than the amendment's unrestricted row-major destination. Interpret effects within these tested horizons and implementations.
+
+| Environment | Condition | Wins / 200 | Key picked / 200 | Door opened / 200 | Mean steps |
+|---|---|---:|---:|---:|---:|
+| MiniGrid-DoorKey-6x6-v0 | normal_native | 200 | 200 | 200 | 12.480 |
+| MiniGrid-DoorKey-6x6-v0 | normal | 200 | 200 | 200 | 12.480 |
+| MiniGrid-DoorKey-6x6-v0 | persistent_yellow_pre_pickup | 7 | 7 | 7 | 195.200 |
+| MiniGrid-DoorKey-6x6-v0 | persistent_yellow_post_pickup | 110 | 200 | 110 | 96.325 |
+| MiniGrid-DoorKey-6x6-v0 | persistent_green_whole_episode | 0 | 200 | 200 | 200.000 |
+| MiniGrid-DoorKey-6x6-v0 | persistent_placebo_whole_episode | 198 | 198 | 198 | 14.555 |
+| MiniGrid-DoorKey-6x6-v0 | memory_hold | 99 | 115 | 99 | 106.830 |
+| MiniGrid-DoorKey-6x6-v0 | teleport | 200 | 200 | 200 | 14.725 |
+| MiniGrid-DoorKey-6x6-v0 | keyless | 0 | 0 | 0 | 60.000 |
+| MiniGrid-DoorKey-8x8-v0 | normal_native | 200 | 200 | 200 | 20.550 |
+| MiniGrid-DoorKey-8x8-v0 | normal | 200 | 200 | 200 | 20.550 |
+| MiniGrid-DoorKey-8x8-v0 | persistent_yellow_pre_pickup | 0 | 0 | 0 | 200.000 |
+| MiniGrid-DoorKey-8x8-v0 | persistent_yellow_post_pickup | 58 | 200 | 58 | 150.350 |
+| MiniGrid-DoorKey-8x8-v0 | persistent_green_whole_episode | 0 | 200 | 200 | 200.000 |
+| MiniGrid-DoorKey-8x8-v0 | persistent_placebo_whole_episode | 125 | 197 | 125 | 88.505 |
+| MiniGrid-DoorKey-8x8-v0 | memory_hold | 25 | 25 | 25 | 177.120 |
+| MiniGrid-DoorKey-8x8-v0 | teleport | 200 | 200 | 200 | 24.090 |
+| MiniGrid-DoorKey-8x8-v0 | keyless | 0 | 0 | 0 | 60.000 |
+
+Every count in the table is out of 200; memory-hold cohort outcomes include episodes that picked up before intervention activation. After **two unmasked posterior updates with consecutive key sightings**, still-uncollected keys were eligible: memory hold picked up **19/104 (6×6)** and **0/175 (8×8)**. Teleport picked up at the new cell **104/104** and **175/175**, with **200/200 full-cohort wins** on each size; **44/104** and **56/175** also visited the old cell, so these events are not competing outcomes.
+
+Persistent green masking gives **0/200 wins despite 200/200 door openings** on both sizes. Persistent yellow pre-pickup gives **7/200 and 0/200**; yellow also includes door pixels. Persistent post-pickup yellow reduces success to **110/200 and 58/200**, exposing dependence that a single-frame probe understates. The **125/200 8×8 placebo** outcome is a substantial drop (6×6: 198/200), limiting how much of the full yellow-mask loss can be assigned specifically to colour/object identity. Placebos match pixel area, not luminance or shape; persistent areas are 60/56 pixels, rounded from eligible normal frames, while single-step controls match each edit exactly.
+
+In keyless worlds, mean `V_task` over steps 0..59 stays **0.832987 (6×6) / 0.777356 (8×8)**. The critic has never seen an unsolvable episode and predicts search-like value even with no possible success. Fable's first-observation test also found small deltas without prior memory: the memory explanation for small ΔV was falsified. Persistent failure falsifies the earlier position-based green-goal interpretation. Do not rank object importance by single-step ΔV or ratios with near-zero denominators: use persistent-mask behaviour and action shifts together.
+
+| Key-only single-step probe | Frames | Mean ΔV_task | Greedy action flips | Mean action TV |
+|:---|---:|---:|---:|---:|
+| 6x6 yellow mask | 193 | -0.019916 | 40.415% | 0.427833 |
+| 6x6 placebo | 193 | 0.001228 | 2.073% | 0.025352 |
+| 6x6 true key deletion | 193 | -0.019921 | 41.969% | 0.435626 |
+| 8x8 yellow mask | 444 | -0.030820 | 62.162% | 0.580147 |
+| 8x8 placebo | 444 | 0.000446 | 2.928% | 0.035633 |
+| 8x8 true key deletion | 444 | -0.030936 | 61.937% | 0.579974 |
+
+Key-only means key visible, door absent; zero-pixel edits and terminal frames are excluded. True key deletion rerenders the environment with identical incoming recurrent state and action, then restores it. The near-identical key-only effects support mask/deletion parity; common flips leave pickup or forward for turns. All frame strata and action transitions remain in the JSON; the earlier six-frame door-only control cannot establish key-specificity on its own.
+
+The [live six-episode Dream Inspector](https://alpatrykos.github.io/minidreamer/) includes DoorKey-8×8 109/102, DoorKey-6×6 104, and FourRooms 108/100/106 with preserved [FourRooms deep links](https://alpatrykos.github.io/minidreamer/?ep=108&step=29&erase=1). **“Hold mask for whole episode”** shows recorded DoorKey yellow/green trajectories capped at 80 steps, distinct from the 200-action evaluation above. Inspect action changes alongside values. See the [field guide](docs/world_model_field_guide.md#when-the-microscopes-own-value-meter-misleads) and [waste-log engineering lessons](docs/waste_log/README.md).
+
+### Published checkpoints and integrity
+
+Uploaded the three completed latest checkpoints to [PatrykT/minidreamer at commit `ec158d2d0c7a87112b226c8601a51e593d7f8695`](https://huggingface.co/PatrykT/minidreamer/commit/ec158d2d0c7a87112b226c8601a51e593d7f8695). Each local file was opened read-only, SHA-256 hashed, and compared with the remote LFS SHA-256 and size at that immutable revision: **3/3 match**, each **170,269,789 bytes**. Local artifacts remain intact.
+
+| Seed | Verified remote path | Local = remote SHA-256 |
+|---:|:---|:---|
+| 3 | [`artifacts/dreamer/doorkey_8x8_seeds345/seed_3/checkpoints/dreamer_latest.pt`](https://huggingface.co/PatrykT/minidreamer/blob/ec158d2d0c7a87112b226c8601a51e593d7f8695/artifacts/dreamer/doorkey_8x8_seeds345/seed_3/checkpoints/dreamer_latest.pt) | `06e2a1323b9c3e8a850979787b4731d542a4a90982ae2c5c529447fcec7079ba` |
+| 4 | [`artifacts/dreamer/doorkey_8x8_seeds345/seed_4/checkpoints/dreamer_latest.pt`](https://huggingface.co/PatrykT/minidreamer/blob/ec158d2d0c7a87112b226c8601a51e593d7f8695/artifacts/dreamer/doorkey_8x8_seeds345/seed_4/checkpoints/dreamer_latest.pt) | `d5acee10cef87e3451b6d1d01501c102058620788dcb54cf21d875f7fe855a95` |
+| 5 | [`artifacts/dreamer/doorkey_8x8_seeds345/seed_5/checkpoints/dreamer_latest.pt`](https://huggingface.co/PatrykT/minidreamer/blob/ec158d2d0c7a87112b226c8601a51e593d7f8695/artifacts/dreamer/doorkey_8x8_seeds345/seed_5/checkpoints/dreamer_latest.pt) | `b99ade4d32373372875ff9442a705781aa377894132698829fd53dbde94a5682` |
+
+The behavioural checkpoints are separately identified in the JSON: 6×6 seed1 SHA-256 `be8f16700adf7692886394a306bb35325dd873d0f8fd93c544887995cdd82099`; pilot 8×8 seed0 SHA-256 `1c14fa2fbc80a8f272ac521a7f96f925b5c0e367391da6a81642cb84236105f4`. They are not members of this upload or the new headline.

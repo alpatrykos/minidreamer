@@ -4,6 +4,9 @@ MiniDreamer is a world-model microscope: an interactive Dream Inspector, a compa
 
 **[Open the Interactive Dream Inspector (no install)](https://alpatrykos.github.io/minidreamer/)**
 Try [erasing the goal at seed 108, step 29](https://alpatrykos.github.io/minidreamer/?ep=108&step=29&erase=1) and watch its predicted value fall.
+Explore **six recorded episodes**: FourRooms 108/100/106, DoorKey-8x8 109/102, and DoorKey-6x6 104.
+For DoorKey, select **“Hold mask for whole episode”** and compare the normal and masked trajectories.
+The recorded DoorKey mask rollouts cover 80 steps; the behavioural evaluation below covers 200.
 
 ![Dream Inspector: real observations, imagined futures, and goal erasure](plots/dream_inspector_demo.gif)
 Compare what the agent sees, what it imagines, and what changes when its green goal disappears.
@@ -14,6 +17,7 @@ Compare what the agent sees, what it imagines, and what changes when its green g
 - **Procrastinating planner:** a tiny positive reward bias made standing still look profitable.
 - **Curiosity wireheading:** exploring more rooms produced zero wins because finishing ended the curiosity reward.
 - **Rejected test-time gating:** a promising single-seed trick failed across training seeds.
+- **A misleading value meter:** hide green throughout DoorKey and wins fall to **0/200** on both sizes, despite every door opening.
 
 The [World-Model Field Guide](docs/world_model_field_guide.md) turns each story into a diagnostic test you can run on your own model.
 
@@ -22,8 +26,14 @@ The [World-Model Field Guide](docs/world_model_field_guide.md) turns each story 
 From an early **4%** planner baseline to **70.0% ± 1.3% greedy / 74.0% ± 2.3% stochastic** success.
 The final numbers are mean ± sample SD across **3 FourRooms training seeds**, evaluated on shared validation seeds **100..299**, reused across four rounds; the early baseline used a different split.
 At n=3, adjacent improvements are not separable from seed noise (Welch’s t); only the cumulative Exp 4b → Exp 5B-2 gain clears p≈0.045.
-This is a FourRooms case study using selected DreamerV3 components, not full official DreamerV3 or evidence of transfer to other environments.
-Full evidence: [lab notebook](results.md), [per-seed JSON](results/heldout_summary.json), and [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
+The scope now covers **FourRooms + DoorKey-8x8 zero-retune transfer** with a Dreamer-style agent using selected DreamerV3 stabilization components, not full official DreamerV3.
+Fresh pre-registered training **seeds 3, 4, 5** reached **72.7% ± 31.0 pp greedy / 87.3% ± 21.9 pp stochastic**, with **3/3 > 30%** under both policies: **Clear zero-retune transfer**.
+Each latest checkpoint was evaluated on **N=200 held-out start-state recombinations**, seeds **100..299**; pilot seed0 is excluded.
+This is a small factored family: **20,400** full start states, **300** key/door layouts, **20** wall/door configurations, and a fixed goal cell.
+Held-out seeds do not mean unseen layouts: pilot seed0 had **177/200 novel start states**, but about **89%** of key/door layouts were seen in training.
+Exploration latency still varies: seed4 reached **39% greedy / 62% stochastic**; the random floor is **~2–5%**.
+The earlier Colab pilot is separate: **endpoint incomplete; Clear vs Partial undetermined**.
+Full evidence: [lab notebook](results.md), [FourRooms per-seed JSON](results/heldout_summary.json), and [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
 
 ## Quick start
 
@@ -63,6 +73,7 @@ Add `--json-out evaluation.json` to save the evaluation.
 
 - **Training:** [training entry point](src/train_dreamer.py) and [Exp 5B-2 config](configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml).
 - **RunPod / cloudpack:** [remote runner](src/minidreamer/remote/runpod.py) for bounded remote training.
+- **Engineering lessons:** [compute waste log](docs/waste_log/README.md) records sync failures, orphan runtimes, and wall-cap censoring.
 - **Tests:** install `pip install -e '.[dev]'`, then run `.venv/bin/python -m pytest -v`.
 
 Start with the [field guide](docs/world_model_field_guide.md); keep [results.md](results.md) nearby when you want every table and experimental caveat.
