@@ -77,6 +77,18 @@ def test_parallel_exit_codes_and_binary_tail(launch):
     parse_telemetry_status(json.dumps(result))
 
 
+def test_execution_clock_starts_after_setup(launch):
+    root = launch([job('slow', 'import time; time.sleep(20)')],
+                  setup=[[sys.executable, '-c', 'import time; time.sleep(.3)']],
+                  setup_deadline_epoch=time.time() + 10, deadline_epoch=time.time() + 30,
+                  execution_budget_seconds=.2)
+    result = finished(root)
+    assert result['stop_reason'] == 'deadline'
+    assert result['setup_seconds'] >= .3
+    assert result['execute_seconds'] >= .2
+    assert result['jobs'][0]['started_at'] is not None
+
+
 @pytest.mark.parametrize('parallel', [1, 2])
 def test_queue_limits(launch, parallel):
     root = launch([job(f'job{i}', 'import time; time.sleep(.15)') for i in range(5)], max_parallel=parallel)
@@ -317,9 +329,11 @@ time.sleep(60)
     root = launch([job('a', code)])
     wait_for(lambda: (root / 'a/ready').exists())
     command('set-deadline', '--run-dir', root, '--epoch', int(time.time())+60)
-    # Wait for a guard tick to acknowledge the file before deleting it.
-    heartbeat = status(root)['heartbeat_at']
-    wait_for(lambda: status(root).get('heartbeat_at', 0) > heartbeat + .05)
+    # A publish already in flight may follow a guard that ran before the
+    # deadline was set. Two distinct publications guarantee a full guard tick.
+    for _ in range(2):
+        heartbeat = status(root)['heartbeat_at']
+        wait_for(lambda: status(root).get('heartbeat_at', 0) > heartbeat)
     deadline = root / 'deadline.json'
     if damage == 'delete': deadline.unlink()
     elif damage == 'null': deadline.write_text('{"deadline_epoch":null}')

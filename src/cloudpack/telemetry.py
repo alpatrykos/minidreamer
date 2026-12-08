@@ -37,6 +37,10 @@ class TelemetryStatus(Validated):
     disk_free_gb: float
     gpu_util_percent: tuple[float, ...]
     pruned_files: int
+    execution_started_at: float | None = None
+    execute_seconds: float = 0.0
+    setup_seconds: float | None = None
+    ready_replay: tuple[str, ...] = ()
 
 
 def clean_text(value):

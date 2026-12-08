@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from .base import CommandResult, TransferResult
 from ..security import SecurityPolicy
+from ..sync import private_directory
 
 
 class LocalTransport:
@@ -42,9 +43,10 @@ class LocalTransport:
     def wait_ready(self, *, timeout_s=30, poll_s=1):
         self._call('wait_ready')
 
-    def run(self, argv, *, timeout_s=30):
+    def run(self, argv, *, timeout_s=30, input_text=None):
         self._call('run')
-        result = subprocess.run(argv, cwd=self.root, timeout=timeout_s, capture_output=True)
+        result = subprocess.run(argv, cwd=self.root, timeout=timeout_s, capture_output=True,
+                                input=input_text.encode() if input_text is not None else None)
         return CommandResult(result.returncode, result.stdout.decode(errors='replace'), result.stderr.decode(errors='replace'))
 
     def upload(self, local, remote_path, *, timeout_s=30):
@@ -69,8 +71,12 @@ class LocalTransport:
             pairs.append((name, source, target))
         total = 0
         for name, source, target in pairs:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
+            private_directory(local, target.parent)
+            with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+                temporary = Path(stage) / 'file'
+                shutil.copyfile(source, temporary)
+                temporary.chmod(0o600)
+                temporary.replace(target)
             total += target.stat().st_size
         return TransferResult(tuple(p[0] for p in pairs), total)
 

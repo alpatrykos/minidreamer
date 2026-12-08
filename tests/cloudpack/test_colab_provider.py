@@ -39,7 +39,7 @@ def test_create(gpu):
     instance = provider.create(req)
     assert instance.id == instance.name == req.name and instance.hourly_usd == 0
     assert runner.calls == [provider.prefix + ['sessions'], expected]
-    assert provider.quote(req.rung, '') == 0 and provider.get_balance() is None
+    assert provider.quote(req.rung, '') is None and provider.get_balance() is None
 
 
 @pytest.mark.parametrize('name', ['', '-bad', 'a b', 'a\0', 'a/b', 'x'*129])

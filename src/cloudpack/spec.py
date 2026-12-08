@@ -42,6 +42,7 @@ class ResourceRung(Validated):
     wall_time_factor: float = 1.0               # slower GPU: scales expected_minutes, never the hard limits
     max_parallel: int | None = None             # per-rung packing cap (e.g. 24 GB cards)
     extra: Mapping[str, Any] = field(default_factory=dict)   # provider passthrough (min_vcpu_per_gpu, ...)
+    prices_as_of: str | None = None             # UTC date of an operator-declared rate
 
 
 @dataclass(frozen=True)
@@ -84,25 +85,31 @@ class BudgetPolicy(Validated):
     on_unknown_balance: Literal["abort", "warn"] = "abort"
     assumed_balance_usd: float | None = None    # operator-supplied when the provider cannot report it
     allow_other_active_instances: bool = False  # other pods drain the same balance
+    worst_case_wall_time_factor: float = 1.0
+    setup_budget_minutes: float = 0.0
 
     def plan(self, *, hourly_usd: float, expected_minutes: float | None,
              wall_time_factor: float = 1.0, balance_usd: float | None = None,
-             max_hourly_usd: float | None = None, allow_zero_hourly: bool = False) -> "BudgetPlan":
+             max_hourly_usd: float | None = None, allow_zero_hourly: bool = False,
+             prices_as_of: str | None = None, price_source: str = "declared") -> "BudgetPlan":
         from .budget import plan
         return plan(self, hourly_usd=hourly_usd, expected_minutes=expected_minutes,
                     wall_time_factor=wall_time_factor, balance_usd=balance_usd,
-                    max_hourly_usd=max_hourly_usd, allow_zero_hourly=allow_zero_hourly)
+                    max_hourly_usd=max_hourly_usd, allow_zero_hourly=allow_zero_hourly,
+                    prices_as_of=prices_as_of, price_source=price_source)
 
 
 @dataclass(frozen=True)
 class BudgetPlan(Validated):
     hourly_usd: float
     ttl_minutes: float                 # min(max_wall_minutes, max_run_usd / hourly_usd * 60)
-    job_stop_minutes: float            # ttl_minutes - sync_reserve_minutes
+    job_stop_minutes: float            # execution allowance after setup and sync reserves
     worst_case_usd: float              # hourly_usd * ttl_minutes / 60
     expected_usd: float | None
     balance_usd: float | None
     refusal: str | None                # None = go; otherwise the reason this rung cannot be used
+    prices_as_of: str | None = None
+    price_source: Literal["declared", "observed", "fallback"] = "declared"
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,8 @@ class ArtifactSyncPolicy(Validated):
     remote_min_free_gb: float = 5.0
     on_required_sync_failure: Literal["teardown", "hold"] = "teardown"
     hold_minutes: float = 10.0                        # bounded by the TTL in any case
+    replay_sync_milestones: tuple[int, ...] = ()
+    replay_sync_on_wall_stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,3 +179,4 @@ class RunSpec(Validated):
     ssh_private_key: Path = Path("~/.ssh/id_ed25519")
     ssh_public_key: Path = Path("~/.ssh/id_ed25519.pub")
     keep_instance_minutes: float = 0.0 # replaces unbounded --keep-pod; still under the TTL
+    strict_gpu_attestation: bool = False

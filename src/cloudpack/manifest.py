@@ -1,6 +1,7 @@
 """Atomic private JSON manifests without ML dependencies."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
@@ -54,19 +55,49 @@ class ManifestStore(Protocol):
 
 
 class JsonManifestStore:
-    def __init__(self, path, *, redactor=None):
+    def __init__(self, path, *, redactor=None, fresh=False):
         self.path = Path(path)
         self.redactor = redactor or SecretRegistry()
-        self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
+        if fresh:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write('{}')
+            self._data = {}
+        else:
+            self._data = self._read() if self.path.exists() else {}
+
+    def _read(self):
+        data = json.loads(self.path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('events', []), list):
+            raise TypeError('invalid manifest document')
+        return data
 
     def update(self, **fields):
-        data = self.redactor.redact_object({**self._data, **fields})
-        atomic_write_json(self.path, data, mode=0o600)
-        self._data = data
+        self._write(fields)
 
     def event(self, state, **detail):
-        self.update(events=[*self._data.get('events', []),
-                            {**detail, 'state': state, 'at': _timestamp()}])
+        self._write({}, event={**detail, 'state': state, 'at': _timestamp()})
+
+    def _write(self, fields, event=None):
+        # A rescue CLI and a live controller can update the same manifest.
+        # Lock its stable parent, since atomic replacement changes the inode.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                data = {**self._data, **self._read()}
+            except (OSError, ValueError, TypeError):
+                # Includes missing files, bad UTF-8 and malformed JSON.
+                data = dict(self._data)
+            data.update(fields)
+            if event is not None:
+                data['events'] = [*data.get('events', []), event]
+            data = self.redactor.redact_object(data)
+            atomic_write_json(self.path, data, mode=0o600)
+            self._data = data
+        finally:
+            os.close(fd)
 
     def snapshot(self):
         return json.loads(json.dumps(self.redactor.redact_object(self._data)))

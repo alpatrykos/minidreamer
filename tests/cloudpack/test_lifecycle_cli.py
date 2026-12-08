@@ -67,6 +67,73 @@ def test_real_supervisor_lifecycle(rig, mode, status, code):
     assert (s.local_output_dir / ('logs/setup.log' if mode == 'setup' else 'one/train.log')).exists()
 
 
+@pytest.mark.parametrize('when,damage', [
+    ('status', 'empty'), ('status', 'invalid'), ('status', 'list'), ('status', 'bad-events'),
+    ('status', 'encoding'), ('status', 'unreadable'), ('status', 'deleted'), ('start', 'invalid'),
+])
+def test_mid_run_manifest_damage_recovers_and_tears_down(rig, when, damage):
+    spec, provider, transport, ledger = rig
+    job = JobSpec('one', (sys.executable, '-c', 'import time; print("hi"); time.sleep(.3)'))
+    spec = replace(spec, pack=replace(spec.pack, jobs=(job,)))
+    path = spec.local_output_dir / 'remote_runpod_job.json'
+    run = transport.run
+    damaged = False
+
+    def observe(argv, **kwargs):
+        nonlocal damaged
+        response = run(argv, **kwargs)
+        if when in argv and not damaged:
+            assert provider.list_instances(spec.name_prefix) and ledger.open_entries()
+            damaged = True
+            if damage == 'unreadable':
+                path.chmod(0)
+            elif damage == 'deleted':
+                path.unlink()
+            else:
+                path.write_bytes({'empty': b'', 'invalid': path.read_bytes() + b'\n# note to self',
+                                  'list': b'[]', 'bad-events': b'{"events":null}', 'encoding': b'\xff'}[damage])
+        return response
+
+    transport.run = observe
+    result = controller((spec, provider, transport, ledger)).run()
+    assert damaged and (result.status, result.exit_code) == ('succeeded', 0)
+    persisted = json.loads(path.read_text())
+    assert persisted == result.manifest
+    assert persisted['spec']['run_name'] == spec.run_name and persisted['instance']['id']
+    assert persisted['events'][0]['state'] == 'PLAN' and persisted['events'][-1]['state'] == 'AUDIT'
+    assert persisted['sync_checksum_verified'] and persisted['teardown_verified']
+    assert persisted['audit']['active_count'] == len(provider.list_instances(spec.name_prefix)) == 0
+    assert len(ledger.open_entries()) == 0
+
+
+def test_persistent_manifest_errors_still_stop_sync_destroy_and_audit(rig, monkeypatch):
+    spec, provider, transport, ledger = rig
+    job = JobSpec('one', (sys.executable, '-c', 'import time; print("running", flush=True); time.sleep(60)'))
+    spec = replace(spec, pack=replace(spec.pack, jobs=(job,)))
+    c = controller((spec, provider, transport, ledger))
+    run = transport.run
+    commands = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('injected manifest failure')
+
+    def observe(argv, **kwargs):
+        response = run(argv, **kwargs)
+        if 'status' in argv and json.loads(response.stdout)['phase'] == 'running':
+            monkeypatch.setattr(c.manifest, 'event', fail)
+            monkeypatch.setattr(c.manifest, 'update', fail)
+            c.stop_at = 0
+        commands.append(argv)
+        return response
+
+    transport.run = observe
+    result = c.run()
+    assert (result.status, result.exit_code) == ('budget_stopped', 1)
+    assert any('stop' in argv for argv in commands)
+    assert (spec.local_output_dir / 'one/train.log').is_file()
+    assert c.state == 'AUDIT' and not provider.list_instances() and not ledger.open_entries()
+
+
 @pytest.mark.parametrize('kind', ['balance', 'disk', 'snapshot', 'active', 'volume'])
 def test_refusals_create_nothing(rig, monkeypatch, kind):
     s,p,t,l = rig
@@ -163,6 +230,8 @@ def test_ssh_argv_and_permissions(tmp_path):
     calls=[]
     def runner(argv,**kw):
         calls.append(argv)
+        if argv[0] == 'rsync' and '--files-from=' in ' '.join(argv):
+            (Path(argv[-1]) / 'one.txt').write_text('ok')
         return SimpleNamespace(returncode=0,stdout='openrsync',stderr='')
     t=OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,runner=runner)
     assert (tmp_path/'known_hosts').stat().st_mode & 0o777==0o600
@@ -412,11 +481,11 @@ def test_periodic_refresh_growing_logs_and_interrupt(rig):
     from cloudpack.artifacts import Inventory, InventoryEntry
     c = prepared_controller(rig)
     policy = replace(c.spec.artifacts,passes=(SyncPass(('telemetry',),required=False),),on_required_sync_failure='hold')
-    c.supervisor = SimpleNamespace(inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+    c.supervisor = SimpleNamespace(inventory=lambda **kwargs:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
     sizes = iter((2,4)); downloads=[]
     def download(*a,**k):
         downloads.append(k['files'])
-        path=c.spec.local_output_dir/'one/train.log';path.parent.mkdir(exist_ok=True)
+        path=Path(a[1])/'one/train.log';path.parent.mkdir(exist_ok=True)
         path.write_text('x'*next(sizes))
     c.transport.download=download
     c.sleep=lambda _:pytest.fail('periodic sync entered hold')
@@ -485,6 +554,9 @@ def test_quote_and_actual_budget_tightening(rig,tmp_path,monkeypatch):
     assert report['budget_plans'][0]['hourly_usd']==.5
     p.hourly_usd=.9
     rung=c._provision(runnable)
+    from datetime import datetime, timezone
+    actual = c.manifest.snapshot()['budget_plan']
+    assert actual['price_source'] == 'observed' and actual['prices_as_of'] == datetime.now(timezone.utc).date().isoformat()
     assert c.ttl_at==pytest.approx(100+1/.9*3600)
     assert c.stop_at==pytest.approx(c.ttl_at-60)
     deadlines=[]
@@ -532,7 +604,7 @@ def test_supervisor_stdout_error_is_preserved_and_redacted(rig):
     t.run=lambda *a,**k:CommandResult(2,'{"error":"secret-value missing file"}','')
     client=SupervisorClient(t,'supervisor.py','/run',redactor=SecretRegistry(['secret-value']))
     with pytest.raises(RuntimeError,match='missing file') as error:client.status()
-    assert 'secret-value' not in str(error.value)
+    assert str(error.value) == '<redacted> missing file'
 
 
 @pytest.mark.parametrize('prior_signal',[False,True])
@@ -573,7 +645,11 @@ def test_reap_retries_and_skips_malformed_timestamps(rig,monkeypatch):
 def test_ssh_empty_comment_guard_mode_and_probe_cache(tmp_path):
     key=tmp_path/'key';key.write_text('private');key.chmod(0o600)
     calls=[]
-    def runner(argv,**kw):calls.append(argv);return SimpleNamespace(returncode=0,stdout='--protect-args',stderr='')
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        if any(arg.startswith('--files-from=') for arg in argv):
+            (Path(argv[-1]) / 'file').write_text('data')
+        return SimpleNamespace(returncode=0,stdout='--protect-args',stderr='')
     with pytest.raises(ValueError,match='host_key_mode'):
         OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,host_key_mode='typo',runner=runner)
     transport=OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,runner=runner)
@@ -595,11 +671,11 @@ def test_manifest_symlink_refused_without_reading(rig,tmp_path):
 def test_no_telemetry_fallback_and_empty_sync(rig):
     from cloudpack.artifacts import Inventory
     c=prepared_controller(rig)
-    c.supervisor=SimpleNamespace(inventory=lambda sync_pass=None:Inventory(()))
+    c.supervisor=SimpleNamespace(inventory=lambda **kwargs:Inventory(()))
     c.transport.download=lambda *a,**k:pytest.fail('empty transfer')
     c._sync();assert c.code==0
     calls=[]
-    def inventory(sync_pass=None):calls.append(1);raise OSError('offline')
+    def inventory(**kwargs):calls.append(1);raise OSError('offline')
     c.supervisor.inventory=inventory
     c._sync(replace(c.spec.artifacts,classes=(ArtifactClass('final',('final.txt',)),),
                     passes=(SyncPass(('final',)),),remote_retention=()))
@@ -613,6 +689,278 @@ def test_remote_deadline_maps_to_budget_stop(rig):
     c.supervisor=SimpleNamespace(status=lambda:status,set_deadline=lambda _:None)
     c._execute()
     assert (c.status,c.code)==('budget_stopped',1)
+
+
+@pytest.mark.parametrize('manual', [False, True])
+def test_wall_stop_recovers_rolling_replay_after_jobs_stop(rig, manual):
+    import hashlib
+    import tarfile
+    spec, provider, transport, ledger = rig
+    program = """from pathlib import Path
+import sys, time
+job = Path(sys.argv[1])
+replay = job / 'replay'
+replay.mkdir()
+for i in range(120):
+    (replay / str(i)).write_text(str(i))
+(job / 'final.txt').write_text('checkpoint')
+time.sleep(60)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)),
+                   artifacts=replace(spec.artifacts, replay_sync_on_wall_stop=not manual),
+                   keep_instance_minutes=1 if manual else 0,
+                   security=replace(spec.security, max_inventory_entries=4))
+    c = controller((spec, provider, transport, ledger))
+    run = transport.run
+    def observe(argv, **kwargs):
+        result = run(argv, **kwargs)
+        if 'status' in argv and (Path(spec.layout.run_dir) / 'one/final.txt').exists():
+            c.stop_at = 0
+        return result
+    transport.run = observe
+    recovered = []
+    sleep = c.sleep
+    def hold(seconds):
+        if c.state != 'HOLD':
+            return sleep(seconds)
+        path = spec.local_output_dir / 'remote_runpod_job.json'
+        assert json.loads(path.read_text())['execution_status'] == 'budget_stopped'
+        assert not (spec.local_output_dir / 'one/replay/wall-stop.tar').exists()
+        provider.make_transport = lambda *a: transport
+        recovered.append(main(['sync', '--manifest', str(path), '--sync-replay-on-wall-stop'], provider=provider))
+    c.sleep = hold
+    result = c.run()
+    assert recovered == ([0] if manual else [])
+    assert result.status == 'budget_stopped' and result.manifest['sync_checksum_verified']
+    relative = 'one/replay/wall-stop.tar'
+    archive = spec.local_output_dir / relative
+    assert result.manifest['sync_sha256'][relative] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with tarfile.open(archive) as bundle:
+        assert len(bundle.getmembers()) == 120
+        assert bundle.extractfile('119').read() == b'119'
+    assert result.manifest['teardown_verified']
+
+
+@pytest.mark.parametrize('local_change', [None, 'corrupt', 'delete'])
+def test_requested_bundle_arrives_while_job_is_running(rig, local_change):
+    spec, provider, transport, ledger = rig
+    program = """from pathlib import Path
+import sys, time
+job = Path(sys.argv[1])
+(job / 'replay').mkdir()
+while not (job / 'publish').exists():
+    time.sleep(.01)
+temporary = job / 'bundle.tmp'
+temporary.write_bytes(b'published snapshot')
+temporary.replace(job / 'replay/step-4.tar')
+time.sleep(60)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)),
+                   artifacts=replace(spec.artifacts, replay_sync_milestones=(4,)))
+    if local_change == 'corrupt':
+        spec = replace(spec, artifacts=replace(spec.artifacts, passes=(SyncPass(('*',)),)))
+    c = controller((spec, provider, transport, ledger))
+    sleep, run, download = c.sleep, transport.run, transport.download
+    job = Path(spec.layout.run_dir) / 'one'
+    polls = []
+    replay_downloads = []
+    def observe_command(args, **kw):
+        response = run(args, **kw)
+        if 'status' in args and json.loads(response.stdout)['phase'] == 'running':
+            polls.append(1)
+            if len(polls) >= 3:
+                (job / 'publish').touch()
+        if 'inventory' in args:
+            assert (job / 'replay/step-4.tar').exists(), 'unnecessary inventory before publication'
+        return response
+    def observe_download(*args, files, **kw):
+        replay_downloads.extend(name for name in files if name.endswith('.tar'))
+        return download(*args, files=files, **kw)
+    transport.run, transport.download = observe_command, observe_download
+    def observe(seconds):
+        if c.state == 'EXECUTE' and c.delivered_replay:
+            copy = spec.local_output_dir / 'one/replay/step-4.tar'
+            assert copy.read_bytes() == b'published snapshot'
+            if local_change == 'corrupt':
+                copy.write_bytes(b'X' * copy.stat().st_size)
+            elif local_change == 'delete':
+                copy.unlink()
+            c.stop_at = 0
+        sleep(seconds)
+    c.sleep = observe
+    result = c.run()
+    assert result.status == 'budget_stopped' and result.manifest['sync_checksum_verified']
+    assert c.delivered_replay == {'one/replay/step-4.tar'}
+    assert len(polls) >= 3
+    assert replay_downloads == ['one/replay/step-4.tar'] * (2 if local_change else 1)
+    assert (spec.local_output_dir / 'one/replay/step-4.tar').read_bytes() == b'published snapshot'
+
+
+def test_cli_sync_growing_job_then_verify_finished_files(rig, monkeypatch):
+    import hashlib
+    s, p, t, ledger = rig
+    program = """from pathlib import Path
+import sys, time
+d = Path(sys.argv[1])
+(d / 'final.txt').write_text('checkpoint')
+while not (d / 'finish').exists():
+    print('training', flush=True)
+    time.sleep(.01)
+"""
+    s = replace(s, pack=replace(s.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)))
+    c = controller((s, p, t, ledger))
+    monkeypatch.setattr(p, 'make_transport', lambda *args: t, raising=False)
+    job = Path(s.layout.run_dir) / 'one'
+    manifest_path = s.local_output_dir / 'remote_runpod_job.json'
+    run, download = t.run, t.download
+    rescued = []
+    def transfer(*args, files, **kwargs):
+        if not (job / 'finish').exists() and 'one/train.log' in files:
+            with (job / 'train.log').open('a') as log:
+                log.write('written after inventory\n')
+        return download(*args, files=files, **kwargs)
+    def poll(args, **kwargs):
+        response = run(args, **kwargs)
+        if 'status' in args and (job / 'final.txt').exists() and not rescued:
+            rescued.append(True)
+            try:
+                assert main(['sync', '--manifest', str(manifest_path)], provider=p) == 0
+                state = json.loads(manifest_path.read_text())
+                assert state['sync_status'] == 'provisional' and not state['sync_checksum_verified']
+                assert (s.local_output_dir / 'one/final.txt').read_text() == 'checkpoint'
+                assert 'written after inventory' in (s.local_output_dir / 'one/train.log').read_text()
+                rescued.append('published')
+            finally:
+                (job / 'finish').touch()
+        return response
+    t.run, t.download = poll, transfer
+    result = c.run()
+    assert rescued == [True, 'published'] and result.exit_code == 0, result.manifest
+    assert result.manifest['sync_status'] == 'succeeded'
+    assert result.manifest['sync_checksum_verified'] and result.manifest['teardown_verified']
+    assert result.manifest['sync_sha256'] == {f'one/{p.name}': hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in (job / 'final.txt', job / 'train.log')}
+
+
+@pytest.mark.parametrize('milestones_from_spec', [True, False])
+def test_live_cli_sync_reports_unpublished_replay_as_pending(rig, capsys, milestones_from_spec):
+    spec, provider, transport, ledger = rig
+    job = Path(spec.layout.run_dir) / 'one'
+    program = """from pathlib import Path
+import sys, time
+d = Path(sys.argv[1])
+(d / 'replay').mkdir()
+(d / 'replay/step-2.tar').write_bytes(b'published')
+(d / 'final.txt').write_text('checkpoint')
+while not (d / 'finish').exists():
+    time.sleep(.01)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)))
+    args = ['sync', '--manifest', str(spec.local_output_dir / 'remote_runpod_job.json')]
+    if milestones_from_spec:
+        spec = replace(spec, artifacts=replace(spec.artifacts, replay_sync_milestones=(2, 4)))
+    else:
+        args += ['--sync-replay-at-step', '2', '--sync-replay-at-step', '4']
+    c = controller((spec, provider, transport, ledger))
+    provider.make_transport = lambda *a: transport
+    run = transport.run
+    reports = []
+
+    def observe(argv, **kwargs):
+        response = run(argv, **kwargs)
+        if 'status' in argv and (job / 'final.txt').exists() and not reports:
+            reports.append(None)  # The rescue command also polls status.
+            try:
+                code = main(args, provider=provider)
+                assert (spec.local_output_dir / 'one/replay/step-2.tar').read_bytes() == b'published'
+                assert (spec.local_output_dir / 'one/final.txt').read_text() == 'checkpoint'
+                state = json.loads(Path(args[2]).read_text())
+                assert state['sync_pending_replay'] == {'one': [4]} and not state['sync_checksum_verified']
+                reports[0] = (code, json.loads(capsys.readouterr().out))
+            finally:
+                (job / 'finish').touch()
+        return response
+
+    transport.run = observe
+    result = c.run()
+    assert reports == [(0, {'status': 'provisional', 'verified_file_count': 1,
+                            'error': None, 'pending_replay': {'one': [4]}})]
+    assert result.manifest['sync_pending_replay'] == {}
+    if milestones_from_spec:
+        assert (result.status, result.exit_code) == ('sync_failed', 3)
+        assert result.manifest['sync_error'] == 'missing replay bundle: one/replay/step-4.tar'
+    else:
+        assert (result.status, result.exit_code) == ('succeeded', 0)
+    assert result.manifest['teardown_verified']
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_large_inventory_exclusions_travel_outside_ssh_argv(rig, legacy):
+    import shlex
+    spec, _, transport, _ = rig
+    c = controller(rig)
+    assert c.run().exit_code == 0
+    client = SupervisorClient(transport, c.supervisor.path, spec.layout.run_dir, legacy_inventory=legacy)
+    excluded = [f"one/path-with-quote'-{'x' * 40}-{index}" for index in range(3000)]
+    excluded.append('one/train.log')
+    run = transport.run
+    request_sizes = []
+
+    def observe(argv, *, timeout_s, input_text):
+        request_sizes.append(len(input_text.encode()))
+        assert len(shlex.join(argv).encode()) < 131072
+        assert json.loads(input_text)['exclude_paths'] == excluded
+        return run(argv, timeout_s=timeout_s, input_text=input_text)
+
+    transport.run = observe
+    entries = client.inventory(SyncPass(('telemetry',)), checksum_classes=('telemetry',),
+                               selection={'exclude_paths': excluded}).entries
+    assert request_sizes[0] > 131072
+    assert [(e.path, e.sha256) for e in entries] == [('one/train.log', None)]
+
+
+def test_cli_legacy_supervisor_recovers_verified_files(rig, monkeypatch):
+    s, p, t, ledger = rig
+    c = controller(rig)
+    assert c.run().exit_code == 0
+    manifest_path = s.local_output_dir / 'remote_runpod_job.json'
+    manifest = json.loads(manifest_path.read_text())
+    del manifest['inventory_protocol']
+    manifest_path.write_text(json.dumps(manifest))
+    # The generation before checksums supported the same on-disk config
+    # and status, but its inventory records only had size and mtime.
+    script = Path(s.layout.run_dir) / 'supervisor.py'
+    legacy = """import json, sys
+from pathlib import Path
+root = Path(sys.argv[3])
+if sys.argv[1] == 'status':
+    print((root / 'pack_status.json').read_text())
+else:
+    print(json.dumps({'entries': [{'path': 'one/train.log', 'job': 'one', 'size_bytes': 6}]}))
+"""
+    script.write_text(legacy)
+    target = s.local_output_dir / 'one/train.log'
+    target.unlink()
+    monkeypatch.setattr(p, 'make_transport', lambda *args: t, raising=False)
+    assert main(['sync', '--manifest', str(manifest_path)], provider=p) == 0
+    state = json.loads(manifest_path.read_text())
+    assert state['sync_checksum_verified'] and len(state['sync_sha256']['one/train.log']) == 64
+    assert target.read_text() == 'hello\n' and script.read_text() == legacy
+    # Older manifests lacked the controller outcome during HOLD. A finished
+    # supervisor can independently attest that its deadline stopped the job.
+    root = Path(s.layout.run_dir)
+    status_path = root / 'pack_status.json'
+    status = json.loads(status_path.read_text())
+    status_path.write_text(json.dumps({**status, 'stop_reason': 'deadline'}))
+    replay = root / 'one/replay'
+    replay.mkdir()
+    (replay / 'frame').write_bytes(b'saved state')
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop('execution_status', None)
+    manifest.pop('status', None)
+    manifest_path.write_text(json.dumps(manifest))
+    assert main(['sync', '--manifest', str(manifest_path), '--sync-replay-on-wall-stop'], provider=p) == 0
+    assert (s.local_output_dir / 'one/replay/wall-stop.tar').is_file()
 
 
 def test_audit_does_not_match_another_provider(rig,capsys):
@@ -654,10 +1002,11 @@ def test_execute_two_periodic_ticks_then_ctrl_c_returns_result(rig):
     running=TelemetryStatus(1,'running',(),now[0],None,10,(),0)
     def upload(*args):
         c.supervisor=SimpleNamespace(status=lambda:running,stop=lambda **kw:replace(running,phase='finished'),
-            inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+            inventory=lambda **kwargs:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log',
+                sha256='2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881'),)))
     c._upload=upload
     def download(*a,**kw):
-        target=s.local_output_dir/'one/train.log';target.parent.mkdir(exist_ok=True)
+        target=Path(a[1])/'one/train.log';target.parent.mkdir(exist_ok=True)
         if c.state=='EXECUTE':ticks.append(1)
         target.write_text('x'*(len(ticks)+1 if c.state=='EXECUTE' else 1))
     t.download=download

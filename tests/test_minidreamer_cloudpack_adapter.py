@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 import pytest
+from cloudpack import security, snapshot
+from cloudpack.providers import runpod as provider
+from cloudpack.transport import ssh
 from minidreamer.remote import app, runpod
 
 
@@ -29,7 +32,16 @@ def test_adapter_legacy_defaults_and_overrides(tmp_path):
 
 
 def test_imports_stay_light():
-    subprocess.run([sys.executable,'-c',"import minidreamer.remote.app, minidreamer.remote.runpod,sys; assert 'torch' not in sys.modules and 'numpy' not in sys.modules"],check=True)
+    code = """
+import sys
+class BlockML:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'torch', 'numpy'}:
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, BlockML())
+import minidreamer.remote.app, minidreamer.remote.runpod
+"""
+    subprocess.run([sys.executable, '-c', code], check=True)
 
 
 def test_cloudpack_dry_run_compatibility(tmp_path,capsys,monkeypatch):
@@ -79,3 +91,52 @@ def test_invalid_engine_environment_is_rejected(monkeypatch,tmp_path):
     assert error.value.code==2
     args=runpod.build_arg_parser().parse_args(['--engine','legacy','--remote-config','unused','--output-dir',str(tmp_path)])
     assert args.engine=='legacy'
+
+
+@pytest.mark.parametrize("module,names", [
+    (security, "scrub_secrets redact_for_manifest validate_run_name validate_remote_path validate_api_base validate_https_url require_private_key read_public_key RESERVED_JOB_NAMES SENSITIVE_KEY_MARKERS BEARER_TOKEN_PATTERN PRIVATE_KEY_BLOCK_PATTERN"),
+    (provider, "RunPodClient RunPodApiError SshTarget delete_pod_with_retries extract_pod_id parse_ssh_target wait_for_ssh_target"),
+    (ssh, "ssh_options ssh_command scp_upload_command create_known_hosts_file shell_join"),
+    (snapshot, "should_include_source_path _normalize_tarinfo"),
+])
+def test_reexport_identity(module, names):
+    for name in names.split():
+        assert getattr(runpod, name) is getattr(module, name)
+
+
+def test_snapshot_facades_bind_runner_at_call_time(monkeypatch, tmp_path):
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        output = "file.txt\0" if "ls-files" in command else "commit\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+    monkeypatch.setattr(runpod, "run_command", run)
+    (tmp_path / "file.txt").write_text("hello")
+    assert runpod.git_output(tmp_path, ["rev-parse", "HEAD"]) == "commit"
+    assert runpod.list_snapshot_files(tmp_path) == ["file.txt"]
+    assert runpod.git_snapshot_metadata(tmp_path)["git_commit"] == "commit"
+    assert runpod.create_source_archive(tmp_path, tmp_path / "source.tar.gz")["file_count"] == 1
+    assert len(calls) == 7
+
+
+def test_transport_facades_bind_runner_and_probe_at_call_time(monkeypatch, tmp_path):
+    calls = []
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, "--protect-args", "")
+    monkeypatch.setattr(runpod, "run_command", run)
+    cached_probe = runpod.rsync_supports_protect_args
+    cached_probe.cache_clear()
+    try:
+        assert runpod.rsync_supports_protect_args()
+        target = provider.SshTarget("example.com", 22, "root")
+        runpod.wait_for_ssh_ready(target, tmp_path / "key", strict_host_key_checking=True,
+                                 timeout_seconds=1, poll_interval_seconds=0)
+        assert [c[0][0] for c in calls] == ["rsync", "ssh"]
+        assert all(c[1]["check"] is False for c in calls)
+        monkeypatch.setattr(runpod, "rsync_supports_protect_args", lambda: False)
+        command = runpod.rsync_download_command(target, tmp_path / "key",
+                    strict_host_key_checking=True, remote_dir="/out", local_dir=tmp_path)
+        assert "--protect-args" not in command
+    finally:
+        cached_probe.cache_clear()

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import math
+import re
 import shutil
 from .security import SecurityPolicy
 from .spec import ArtifactSyncPolicy, SyncPass, RetentionRule
@@ -15,6 +16,7 @@ class InventoryEntry:
     artifact_class: str | None = None
     mtime: float = 0.0
     relpath: str | None = None
+    sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class Inventory:
             if (type(entry.size_bytes) is not int or entry.size_bytes < 0
                     or type(entry.mtime) not in (int, float) or not math.isfinite(entry.mtime)
                     or (entry.artifact_class is not None and not isinstance(entry.artifact_class, str))
+                    or (entry.sha256 is not None and (not isinstance(entry.sha256, str)
+                                                      or not re.fullmatch('[0-9a-f]{64}', entry.sha256)))
                     or entry.path.casefold() in seen):
                 raise ValueError('invalid or duplicate inventory entry')
             seen.add(entry.path.casefold())
