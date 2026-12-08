@@ -17,7 +17,7 @@
   },
   "checkpoints": {
     "MiniGrid-DoorKey-6x6-v0": {
-      "checkpoint": "/Users/patryktargosinski/minidreamer/artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey6x6_seed1/checkpoints/dreamer_latest.pt",
+      "checkpoint": "artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey6x6_seed1/checkpoints/dreamer_latest.pt",
       "sha256": "be8f16700adf7692886394a306bb35325dd873d0f8fd93c544887995cdd82099",
       "native_max_steps": 360,
       "normal_native": {
@@ -250,7 +250,7 @@
       }
     },
     "MiniGrid-DoorKey-8x8-v0": {
-      "checkpoint": "/Users/patryktargosinski/minidreamer/artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey8x8_seed0/checkpoints/dreamer_latest.pt",
+      "checkpoint": "artifacts/dreamer_move3b_doorkey8x8_6x6_colab/doorkey8x8_seed0/checkpoints/dreamer_latest.pt",
       "sha256": "1c14fa2fbc80a8f272ac521a7f96f925b5c0e367391da6a81642cb84236105f4",
       "native_max_steps": 640,
       "normal_native": {

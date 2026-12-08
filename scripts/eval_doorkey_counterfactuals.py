@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 import torch
@@ -32,7 +33,7 @@ def main():
         try:
             if "DoorKey" not in engine.env_id:
                 p.error("DoorKey checkpoint required")
-            result["checkpoints"][engine.env_id] = dict(checkpoint=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            result["checkpoints"][engine.env_id] = dict(checkpoint=Path(os.path.relpath(path.absolute(), Path(__file__).resolve().parents[1])).as_posix(), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 native_max_steps=engine.env.unwrapped.max_steps,
                 **evaluate(engine, range(args.seed_start, args.seed_start+args.episodes), args.max_steps, args.workers))
         finally:

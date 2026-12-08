@@ -855,6 +855,7 @@
     dreamTimer: null,
     playTimer: null,
     busy: false,
+    pendingRequests: 0,
     snapshot: null,
     metadata: null,
     // Replay state
@@ -956,6 +957,7 @@
 
   // ---------- LIVE API ----------
   async function apiFetch(url, options = {}) {
+    state.pendingRequests++;
     state.busy = true;
     try {
       const resp = await fetch(url, options);
@@ -969,7 +971,7 @@
       showError(String(err.message || err));
       return null;
     } finally {
-      state.busy = false;
+      state.busy = --state.pendingRequests > 0;
     }
   }
 
@@ -1611,13 +1613,13 @@
     const i = Math.min(Number($("hold-scrub").value), heldRollout.frames.length - 1);
     const f = heldRollout.frames[i];
     setImgPng($("hold-frame"), f.obs_png);
-    $("hold-detail").textContent = "Step " + f.step + " · action: " + f.action + " · V_task " + fmtNum(f.v_task, 3) + " · key " + f.key_picked + " · door open " + f.door_opened;
+    $("hold-detail").textContent = "Step " + f.step + " · action: " + f.action + " · V_task " + fmtNum(f.v_task, 3) + ((activeMetadata().env_id || "").includes("DoorKey") ? " · key " + f.key_picked + " · door open " + f.door_opened : "");
   }
   async function loadHeldRollout() {
     const request = ++holdRequest;
     const active = $("hold-mask").checked;
     $("hold-panel").style.display = active ? "" : "none";
-    if (!active) return;
+    if (!active) { heldRollout = null; return; }
     const target = state.maskTarget;
     const ep = currentReplayEpisode();
     $("hold-outcome").textContent = "Computing masked rollout…";
@@ -1630,7 +1632,7 @@
     const baseline = ep ? {solved:ep.success, steps:ep.length} : r.normal;
     const normal = baseline ? "Normal: " + (baseline.solved ? "SOLVED" : "UNSOLVED") + " in " + baseline.steps + " steps · " : "";
     $("hold-outcome").textContent = normal + "Hold " + target + " mask: " + (r.solved ? "SOLVED" : "UNSOLVED") +
-      " · " + (r.key_picked ? (r.door_opened ? "door opened" : "key picked up") : "key never picked up") +
+      ((activeMetadata().env_id || "").includes("DoorKey") ? " · " + (r.key_picked ? (r.door_opened ? "door opened" : "key picked up") : "key never picked up") : "") +
       (r.capped ? " · capped at " + r.max_steps + " steps" : " · " + r.steps + " steps");
     $("hold-scrub").max = String(r.frames.length-1); $("hold-scrub").value = "0";
     renderHeldFrame();
@@ -1640,7 +1642,7 @@
     $("action-shift").innerHTML = ""; $("critic-note").textContent = "";
     if (!cf) return;
     const a = snap.normal.task_action_probs, b = cf.branch.task_action_probs;
-    const names = activeMetadata().action_names;
+    const names = activeMetadata().action_names || a.map((_, i) => "act_" + i);
     const argmax = p => p.indexOf(Math.max(...p));
     $("action-shift").innerHTML = "<strong>Action distribution: " + escapeHtml(names[argmax(a)]) + " → " + escapeHtml(names[argmax(b)]) + "</strong>" +
       a.map((p,i) => "<div>" + escapeHtml(names[i]) + " · Normal " + (100*p).toFixed(1) + "% / Masked " + (100*b[i]).toFixed(1) + "%<br><meter min='0' max='1' value='" + p + "'></meter> <meter min='0' max='1' value='" + b[i] + "'></meter></div>").join("");
@@ -1719,6 +1721,7 @@
   $("mask-select").addEventListener("change", (e) => {
     const active = e.target.value !== "none";
     if (active) state.maskTarget = e.target.value;
+    else { $("hold-mask").checked = false; loadHeldRollout(); }
     if (state.mode === "live") liveToggleCounterfactual(active);
     else { state.eraseGoal = active; renderAll(); }
   });
