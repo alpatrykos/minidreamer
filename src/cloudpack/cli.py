@@ -191,15 +191,17 @@ def main(argv=None, *, provider=None, ledger=None):
                               manifest.get('execution_status', manifest.get('status')) == 'budget_stopped'))
                 if args.sync_replay_on_wall_stop and not wall_stop:
                     error = 'wall-stop replay requires a finished pack stopped by its wall budget'
-                    controller.manifest.update(sync_status='refused', sync_error=error)
                     output(dict(status='refused', error=error))
                     return 2
                 controller.status, controller.code = ('budget_stopped' if wall_stop else 'succeeded'), 0
                 controller.ttl_at = controller.clock()
-                controller._sync(artifact_options(spec.artifacts, args))
+                controller._sync(artifact_options(spec.artifacts, args), allow_pending_replay=controller._live_sync())
                 result = controller.manifest.snapshot()
-                output(dict(status=result['sync_status'], verified_file_count=len(controller.verified_files),
-                            error=result.get('sync_error')))
+                report = dict(status=result['sync_status'], verified_file_count=len(controller.verified_files),
+                              error=result.get('sync_error'))
+                if result['sync_status'] == 'provisional':
+                    report['pending_replay'] = result['sync_pending_replay']
+                output(report)
                 return controller.code
         if not args.prefix or not args.prefix.strip():
             raise ValueError('nonempty prefix required')

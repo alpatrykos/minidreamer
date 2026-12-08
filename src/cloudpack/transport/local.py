@@ -43,9 +43,10 @@ class LocalTransport:
     def wait_ready(self, *, timeout_s=30, poll_s=1):
         self._call('wait_ready')
 
-    def run(self, argv, *, timeout_s=30):
+    def run(self, argv, *, timeout_s=30, input_text=None):
         self._call('run')
-        result = subprocess.run(argv, cwd=self.root, timeout=timeout_s, capture_output=True)
+        result = subprocess.run(argv, cwd=self.root, timeout=timeout_s, capture_output=True,
+                                input=input_text.encode() if input_text is not None else None)
         return CommandResult(result.returncode, result.stdout.decode(errors='replace'), result.stderr.decode(errors='replace'))
 
     def upload(self, local, remote_path, *, timeout_s=30):

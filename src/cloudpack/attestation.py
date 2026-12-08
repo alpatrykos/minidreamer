@@ -22,7 +22,7 @@ def _matches(requested, observed):
     return want in {'a100', 'h100', 'v100', 'g4'} and got.startswith(want + ' ')
 
 
-def _probe(transport):
+def _probe(transport, *, simulated):
     result = transport.run(['nvidia-smi', '--query-gpu=name,memory.total,driver_version',
                             '--format=csv,noheader,nounits'], timeout_s=15)
     if result.returncode or not isinstance(result.stdout, str) or len(result.stdout) > 8192:
@@ -32,7 +32,8 @@ def _probe(transport):
         if not line.strip() or line.lstrip().lower().startswith(('warning:', 'warning ')):
             continue
         name, memory, driver = (cell.strip() for cell in next(csv.reader([line])))
-        if not _model(name) or not re.fullmatch(r'\d+(?:\.\d+)*|simulated', driver) or not memory.isdecimal():
+        valid_driver = re.fullmatch(r'\d+(?:\.\d+)*', driver) or (simulated and driver == 'simulated')
+        if not _model(name) or not valid_driver or not memory.isdecimal():
             return []
         cards.append(dict(name=name, memory_mb=int(memory), driver=driver))
     return cards
@@ -43,7 +44,7 @@ def attest(provider, transport, instance_id, rung, *, strict):
     cpu = rung.gpu_type.strip().upper() == 'CPU'
     if not cpu:
         try:
-            cards = _probe(transport)
+            cards = _probe(transport, simulated=provider.name == 'fake')
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, csv.Error):
             pass
     source = ('simulated' if provider.name == 'fake' else 'nvidia-smi') if cards else 'unavailable'

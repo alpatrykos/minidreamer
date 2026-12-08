@@ -37,10 +37,12 @@ class ColabTransport:
             raise ValueError('invalid SSH key path')
         self.runner = runner or subprocess.run
 
-    def _call(self, args, timeout_s):
-        return self.runner(self.prefix + args, shell=False, capture_output=True, text=True, timeout=timeout_s)
+    def _call(self, args, timeout_s, *, input_text=None):
+        options = {} if input_text is None else {'input': input_text}
+        return self.runner(self.prefix + args, shell=False, capture_output=True, text=True,
+                           timeout=timeout_s, **options)
 
-    def run(self, argv, *, timeout_s=60):
+    def run(self, argv, *, timeout_s=60, input_text=None):
         if (not isinstance(argv, Sequence) or isinstance(argv, (str, bytes)) or not argv
                 or any(not isinstance(a, str) or '\0' in a for a in argv) or not argv[0]):
             raise ValueError('invalid argv')
@@ -48,7 +50,7 @@ class ColabTransport:
         # Every command opens a new HTTPS/WebSocket tunnel and SSH handshake.
         effective_timeout = max(float(timeout_s), self.min_command_timeout_s)
         result = self._call(['ssh'] + (['-i', self.key] if self.key else [])
-                            + ['-s', self.session, '--'] + safe, effective_timeout)
+                            + ['-s', self.session, '--'] + safe, effective_timeout, input_text=input_text)
         return CommandResult(result.returncode, result.stdout, result.stderr)
 
     def _run_idempotent(self, argv, *, timeout_s):

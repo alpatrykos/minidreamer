@@ -379,7 +379,7 @@ def replay_inventory(data, steps, wall_stop=False, *, ready_only=False, delivere
             except FileNotFoundError:
                 if ready_only:
                     continue
-                raise
+                raise ValueError(f'missing replay bundle: {name}') from None
             entries.append(dict(path=name, job=job['name'], relpath=relative,
                                 size_bytes=metadata.st_size, mtime=metadata.st_mtime,
                                 artifact_class='replay', sha256=digest(path)))
@@ -703,7 +703,7 @@ def main():
     if args.command == 'inventory':
         status = read(root / 'pack_status.json')
         codes = {j['name']: j['exit_code'] for j in status['jobs']}
-        rule = json.loads(args.pass_json)
+        rule = json.load(sys.stdin) if args.pass_json == '-' else json.loads(args.pass_json)
         # Validate before walking; select also validates the pass for prune callers.
         select((), rule, codes)
         if 'replay_steps' in rule:

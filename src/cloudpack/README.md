@@ -45,9 +45,11 @@ All commands below follow `python3 -m cloudpack`. Save this standalone example a
 | `plan --spec pack.json` | Check the snapshot, disk and budget offline using declared rates and balance. Exit 2 means the plan was refused. |
 | `run --spec pack.json` | Preflight, provision, connect, upload, run, sync, tear down and audit. |
 | `status --run-dir DIR` | Read the local redacted manifest, including the last reported job states. |
-| `sync --manifest DIR/remote_runpod_job.json` | Recover available files from an active instance. While the supervisor is running, copies are provisional and logs may grow. Repeat after jobs stop for final checksum verification, before teardown removes remote storage. |
+| `sync --manifest DIR/remote_runpod_job.json` | Recover available files from an active instance. While jobs run, copies are provisional, logs may grow and `pending_replay` lists unpublished steps by job. Repeat after jobs stop for final checksum verification, before teardown removes remote storage. |
 | `audit --provider PROVIDER --prefix NAME` | List active instances and reconcile the ledger. Add `--account-wide` for the entire account. |
 | `reap --provider PROVIDER --prefix NAME --yes` | Destroy matching ledgered instances and verify removal. `--older-than MINUTES` narrows the selection. |
+
+Choose a dedicated output directory. Cloudpack sets the directory specified by `--output-dir` to mode `0700` (owner access only), including when it already exists.
 
 ### Budget and hardware
 
@@ -61,7 +63,7 @@ Each GPU allocation records the requested hardware and the observed model, memor
 
 `--sync-policy essential` selects telemetry, finals and the newest retained milestone for unfinished jobs. Final verification records the path-to-digest map in `sync_sha256`, the verified file count and any mismatches. Periodic copies of growing logs are provisional. A failed required transfer or checksum leaves the run in `sync_failed`. The default policy then tears down to bound spending.
 
-Essential sync excludes replay by default. To resume at an exact step, have the job atomically publish an immutable tar file containing the checkpoint **and its matching replay state** under `{job_dir}/replay/step-N.tar`. Repeat `--sync-replay-at-step N` for each desired step or set `artifacts.replay_sync_milestones` in JSON. Cloudpack looks up one bundle per job and selected step, verifies its digest and fails sync if a requested bundle is missing. Raw episode files stay out of the control response. Try `--sync-replay-at-step 2` with the smoke workload in a fresh directory.
+Essential sync excludes replay by default. To resume at an exact step, have the job atomically publish an immutable tar file containing the checkpoint **and its matching replay state** under `{job_dir}/replay/step-N.tar`. Repeat `--sync-replay-at-step N` for each desired step or set `artifacts.replay_sync_milestones` in JSON. Cloudpack looks up one bundle per job and selected step, verifies its digest and fails final sync if a requested bundle is missing. Raw episode files stay out of the control response. Try `--sync-replay-at-step 2` with the smoke workload in a fresh directory.
 
 The supervisor advertises ready bundles in its heartbeat. The controller requests an inventory when a new bundle appears. Final sync compares each requested remote digest with the local file and downloads missing or changed copies.
 

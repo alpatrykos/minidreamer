@@ -29,10 +29,11 @@ class OpenSshTransport:
         self.options = dict(strict_host_key_checking=host_key_mode == 'user_known_hosts',
                            known_hosts_path=create_known_hosts_file(Path(run_dir)) if host_key_mode == 'tofu_per_run' else None)
 
-    def run(self, argv, *, timeout_s=60):
+    def run(self, argv, *, timeout_s=60, input_text=None):
         from .base import CommandResult
+        options = {} if input_text is None else {'input': input_text}
         result = self.runner(ssh_command(self.target, self.private_key, remote_command=shell_join(argv), **self.options),
-                             capture_output=True, text=True, timeout=timeout_s)
+                             capture_output=True, text=True, timeout=timeout_s, **options)
         return CommandResult(result.returncode, result.stdout, result.stderr)
 
     def wait_ready(self, *, timeout_s=600, poll_s=5):

@@ -111,9 +111,10 @@ def test_cli_sync_recovers_from_active_fake_instance(tmp_path, monkeypatch):
         result = tmp_path / 'alpha/result.json'
         result.unlink()
         args = ['sync', '--provider', 'fake', '--manifest', str(tmp_path / MANIFEST)]
+        before = (tmp_path / MANIFEST).read_bytes()
+        assert json.loads(before)['sync_status'] == 'succeeded'
         assert main([*args, '--sync-replay-on-wall-stop']) == 2
-        state = json.loads((tmp_path / MANIFEST).read_text())
-        assert state['sync_status'] == 'refused' and 'wall budget' in state['sync_error']
+        assert (tmp_path / MANIFEST).read_bytes() == before
         assert main([*args, '--sync-replay-at-step', '2']) == 0
         assert {p.parent.parent.name for p in tmp_path.glob('*/replay/step-2.tar')} == {'alpha', 'beta'}
         assert result.is_file()
@@ -203,6 +204,14 @@ def test_gpu_observation_and_count(wanted, actual, matched):
     assert observation['matched'] is matched
     assert observation['observed_gpus'][0]['driver'] == '555.0'
     assert not attest(provider, transport, 'pod', ResourceRung(wanted, gpu_count=2), strict=True)['matched']
+
+
+@pytest.mark.parametrize('name', ['fake', 'colab', 'runpod'])
+def test_simulated_driver_is_only_trusted_on_fake(name):
+    transport = SimpleNamespace(run=lambda *a, **k: CommandResult(0, 'L4, 24000, simulated', ''))
+    observation = attest(SimpleNamespace(name=name), transport, 'test', ResourceRung('L4'), strict=True)
+    assert observation['matched'] is (name == 'fake')
+    assert observation['source'] == ('simulated' if name == 'fake' else 'unavailable')
 
 
 def test_gpu_provider_fallback_has_no_invented_fields():
@@ -372,10 +381,29 @@ def test_corrupt_delivery_fails_before_publication(tmp_path, monkeypatch, corrup
 def test_missing_replay_snapshot_is_required(tmp_path, capsys):
     assert main(['run', '--smoke', '--output-dir', str(tmp_path), '--sync-replay-at-step', '3']) == 3
     outcome = json.loads(capsys.readouterr().out)
-    assert outcome['status'] == 'sync_failed' and 'step-3.tar' in outcome['error']
+    assert outcome['status'] == 'sync_failed' and outcome['error'] == 'missing replay bundle: alpha/replay/step-3.tar'
     manifest = json.loads((tmp_path / MANIFEST).read_text())
     assert manifest['status'] == 'sync_failed' and not manifest['sync_checksum_verified']
     assert manifest['sync_verified_file_count'] == 5 and not list(tmp_path.glob('*/replay'))
+
+
+def test_final_sync_rejects_corrupt_requested_replay(tmp_path, monkeypatch):
+    from cloudpack.transport.fake import FakeTransport
+    download = FakeTransport.download
+
+    def corrupt(transport, remote, local, **kwargs):
+        result = download(transport, remote, local, **kwargs)
+        if 'alpha/replay/step-2.tar' in kwargs['files']:
+            with (Path(local) / 'alpha/replay/step-2.tar').open('r+b') as stream:
+                stream.write(b'!')
+        return result
+
+    monkeypatch.setattr(FakeTransport, 'download', corrupt)
+    assert main(['run', '--smoke', '--output-dir', str(tmp_path), '--sync-replay-at-step', '2']) == 3
+    manifest = json.loads((tmp_path / MANIFEST).read_text())
+    assert manifest['sync_status'] == 'sync_failed' and manifest['teardown_verified']
+    assert manifest['sync_checksum_mismatches'] == ['alpha/replay/step-2.tar']
+    assert not list(tmp_path.glob('*/replay/step-2.tar'))
 
 
 @pytest.mark.parametrize('steps', [[0], [-1], [1, 1], [True], list(range(1, 66))])
@@ -394,6 +422,21 @@ def test_cli_run_reports_refusals(tmp_path, capsys, args, reason):
     result = json.loads(capsys.readouterr().out)
     assert (result['status'], result['exit_code']) == ('refused', 2)
     assert reason in result['error']
+
+
+@pytest.mark.parametrize('directory', ['sticky', 'root'])
+def test_run_refuses_shared_output_directory_before_account_creation(tmp_path, capsys, monkeypatch, directory):
+    target = tmp_path if directory == 'sticky' else Path(tmp_path.anchor)
+    if directory == 'sticky':
+        target.chmod(0o1777)
+    monkeypatch.setattr(os, 'fchmod', lambda *args: pytest.fail('refusal must precede chmod'))
+    mode = stat.S_IMODE(target.stat().st_mode)
+    assert main(['run', '--smoke', '--output-dir', str(target)]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report == {'status': 'refused', 'exit_code': 2,
+                      'error': 'choose a private output directory inside the shared directory'}
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    assert not list(tmp_path.iterdir())
 
 
 def test_fake_plan_and_audit_leave_no_account(tmp_path, capsys):

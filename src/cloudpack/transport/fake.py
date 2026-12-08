@@ -20,7 +20,7 @@ class FakeTransport(LocalTransport):
         relative = PurePosixPath(value).relative_to(self.remote)
         return self._path(self.work / relative)
 
-    def run(self, argv, *, timeout_s=30):
+    def run(self, argv, *, timeout_s=30, input_text=None):
         if argv[:3] == ['python3', '-I', '-c'] and argv[4:5] == ['inventory']:
             trusted = Path(__file__).resolve().parents[1] / 'remote/supervisor.py'
             if argv[3] != trusted.read_text():
@@ -43,7 +43,8 @@ class FakeTransport(LocalTransport):
             if command == 'start':
                 args.append('--foreground')
             result = subprocess.run(args, cwd=self.work, env={'PATH': os.defpath, 'HOME': str(self.work),
-                                    'TMPDIR': str(self.work)}, capture_output=True, text=True, timeout=timeout_s)
+                                    'TMPDIR': str(self.work)}, capture_output=True, text=True, timeout=timeout_s,
+                                    input=input_text)
             # The foreground supervisor returns 1 for a finished, unsuccessful
             # workload. Starting it succeeded; status reports the job outcome.
             if command == 'start' and result.returncode == 1 and json.loads(result.stdout)['phase'] in ('finished', 'setup_failed'):

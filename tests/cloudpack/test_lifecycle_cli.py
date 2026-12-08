@@ -67,6 +67,73 @@ def test_real_supervisor_lifecycle(rig, mode, status, code):
     assert (s.local_output_dir / ('logs/setup.log' if mode == 'setup' else 'one/train.log')).exists()
 
 
+@pytest.mark.parametrize('when,damage', [
+    ('status', 'empty'), ('status', 'invalid'), ('status', 'list'), ('status', 'bad-events'),
+    ('status', 'encoding'), ('status', 'unreadable'), ('status', 'deleted'), ('start', 'invalid'),
+])
+def test_mid_run_manifest_damage_recovers_and_tears_down(rig, when, damage):
+    spec, provider, transport, ledger = rig
+    job = JobSpec('one', (sys.executable, '-c', 'import time; print("hi"); time.sleep(.3)'))
+    spec = replace(spec, pack=replace(spec.pack, jobs=(job,)))
+    path = spec.local_output_dir / 'remote_runpod_job.json'
+    run = transport.run
+    damaged = False
+
+    def observe(argv, **kwargs):
+        nonlocal damaged
+        response = run(argv, **kwargs)
+        if when in argv and not damaged:
+            assert provider.list_instances(spec.name_prefix) and ledger.open_entries()
+            damaged = True
+            if damage == 'unreadable':
+                path.chmod(0)
+            elif damage == 'deleted':
+                path.unlink()
+            else:
+                path.write_bytes({'empty': b'', 'invalid': path.read_bytes() + b'\n# note to self',
+                                  'list': b'[]', 'bad-events': b'{"events":null}', 'encoding': b'\xff'}[damage])
+        return response
+
+    transport.run = observe
+    result = controller((spec, provider, transport, ledger)).run()
+    assert damaged and (result.status, result.exit_code) == ('succeeded', 0)
+    persisted = json.loads(path.read_text())
+    assert persisted == result.manifest
+    assert persisted['spec']['run_name'] == spec.run_name and persisted['instance']['id']
+    assert persisted['events'][0]['state'] == 'PLAN' and persisted['events'][-1]['state'] == 'AUDIT'
+    assert persisted['sync_checksum_verified'] and persisted['teardown_verified']
+    assert persisted['audit']['active_count'] == len(provider.list_instances(spec.name_prefix)) == 0
+    assert len(ledger.open_entries()) == 0
+
+
+def test_persistent_manifest_errors_still_stop_sync_destroy_and_audit(rig, monkeypatch):
+    spec, provider, transport, ledger = rig
+    job = JobSpec('one', (sys.executable, '-c', 'import time; print("running", flush=True); time.sleep(60)'))
+    spec = replace(spec, pack=replace(spec.pack, jobs=(job,)))
+    c = controller((spec, provider, transport, ledger))
+    run = transport.run
+    commands = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('injected manifest failure')
+
+    def observe(argv, **kwargs):
+        response = run(argv, **kwargs)
+        if 'status' in argv and json.loads(response.stdout)['phase'] == 'running':
+            monkeypatch.setattr(c.manifest, 'event', fail)
+            monkeypatch.setattr(c.manifest, 'update', fail)
+            c.stop_at = 0
+        commands.append(argv)
+        return response
+
+    transport.run = observe
+    result = c.run()
+    assert (result.status, result.exit_code) == ('budget_stopped', 1)
+    assert any('stop' in argv for argv in commands)
+    assert (spec.local_output_dir / 'one/train.log').is_file()
+    assert c.state == 'AUDIT' and not provider.list_instances() and not ledger.open_entries()
+
+
 @pytest.mark.parametrize('kind', ['balance', 'disk', 'snapshot', 'active', 'volume'])
 def test_refusals_create_nothing(rig, monkeypatch, kind):
     s,p,t,l = rig
@@ -537,7 +604,7 @@ def test_supervisor_stdout_error_is_preserved_and_redacted(rig):
     t.run=lambda *a,**k:CommandResult(2,'{"error":"secret-value missing file"}','')
     client=SupervisorClient(t,'supervisor.py','/run',redactor=SecretRegistry(['secret-value']))
     with pytest.raises(RuntimeError,match='missing file') as error:client.status()
-    assert 'secret-value' not in str(error.value)
+    assert str(error.value) == '<redacted> missing file'
 
 
 @pytest.mark.parametrize('prior_signal',[False,True])
@@ -773,6 +840,83 @@ while not (d / 'finish').exists():
     assert result.manifest['sync_checksum_verified'] and result.manifest['teardown_verified']
     assert result.manifest['sync_sha256'] == {f'one/{p.name}': hashlib.sha256(p.read_bytes()).hexdigest()
         for p in (job / 'final.txt', job / 'train.log')}
+
+
+@pytest.mark.parametrize('milestones_from_spec', [True, False])
+def test_live_cli_sync_reports_unpublished_replay_as_pending(rig, capsys, milestones_from_spec):
+    spec, provider, transport, ledger = rig
+    job = Path(spec.layout.run_dir) / 'one'
+    program = """from pathlib import Path
+import sys, time
+d = Path(sys.argv[1])
+(d / 'replay').mkdir()
+(d / 'replay/step-2.tar').write_bytes(b'published')
+(d / 'final.txt').write_text('checkpoint')
+while not (d / 'finish').exists():
+    time.sleep(.01)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)))
+    args = ['sync', '--manifest', str(spec.local_output_dir / 'remote_runpod_job.json')]
+    if milestones_from_spec:
+        spec = replace(spec, artifacts=replace(spec.artifacts, replay_sync_milestones=(2, 4)))
+    else:
+        args += ['--sync-replay-at-step', '2', '--sync-replay-at-step', '4']
+    c = controller((spec, provider, transport, ledger))
+    provider.make_transport = lambda *a: transport
+    run = transport.run
+    reports = []
+
+    def observe(argv, **kwargs):
+        response = run(argv, **kwargs)
+        if 'status' in argv and (job / 'final.txt').exists() and not reports:
+            reports.append(None)  # The rescue command also polls status.
+            try:
+                code = main(args, provider=provider)
+                assert (spec.local_output_dir / 'one/replay/step-2.tar').read_bytes() == b'published'
+                assert (spec.local_output_dir / 'one/final.txt').read_text() == 'checkpoint'
+                state = json.loads(Path(args[2]).read_text())
+                assert state['sync_pending_replay'] == {'one': [4]} and not state['sync_checksum_verified']
+                reports[0] = (code, json.loads(capsys.readouterr().out))
+            finally:
+                (job / 'finish').touch()
+        return response
+
+    transport.run = observe
+    result = c.run()
+    assert reports == [(0, {'status': 'provisional', 'verified_file_count': 1,
+                            'error': None, 'pending_replay': {'one': [4]}})]
+    assert result.manifest['sync_pending_replay'] == {}
+    if milestones_from_spec:
+        assert (result.status, result.exit_code) == ('sync_failed', 3)
+        assert result.manifest['sync_error'] == 'missing replay bundle: one/replay/step-4.tar'
+    else:
+        assert (result.status, result.exit_code) == ('succeeded', 0)
+    assert result.manifest['teardown_verified']
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_large_inventory_exclusions_travel_outside_ssh_argv(rig, legacy):
+    import shlex
+    spec, _, transport, _ = rig
+    c = controller(rig)
+    assert c.run().exit_code == 0
+    client = SupervisorClient(transport, c.supervisor.path, spec.layout.run_dir, legacy_inventory=legacy)
+    excluded = [f"one/path-with-quote'-{'x' * 40}-{index}" for index in range(3000)]
+    excluded.append('one/train.log')
+    run = transport.run
+    request_sizes = []
+
+    def observe(argv, *, timeout_s, input_text):
+        request_sizes.append(len(input_text.encode()))
+        assert len(shlex.join(argv).encode()) < 131072
+        assert json.loads(input_text)['exclude_paths'] == excluded
+        return run(argv, timeout_s=timeout_s, input_text=input_text)
+
+    transport.run = observe
+    entries = client.inventory(SyncPass(('telemetry',)), checksum_classes=('telemetry',),
+                               selection={'exclude_paths': excluded}).entries
+    assert request_sizes[0] > 131072
+    assert [(e.path, e.sha256) for e in entries] == [('one/train.log', None)]
 
 
 def test_cli_legacy_supervisor_recovers_verified_files(rig, monkeypatch):

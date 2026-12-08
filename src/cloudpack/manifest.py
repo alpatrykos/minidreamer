@@ -64,7 +64,13 @@ class JsonManifestStore:
                 stream.write('{}')
             self._data = {}
         else:
-            self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
+            self._data = self._read() if self.path.exists() else {}
+
+    def _read(self):
+        data = json.loads(self.path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('events', []), list):
+            raise TypeError('invalid manifest document')
+        return data
 
     def update(self, **fields):
         self._write(fields)
@@ -79,10 +85,14 @@ class JsonManifestStore:
         fd = os.open(self.path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            data = json.loads(self.path.read_text()) if self.path.exists() else {}
+            try:
+                data = {**self._data, **self._read()}
+            except (OSError, ValueError, TypeError):
+                # Includes missing files, bad UTF-8 and malformed JSON.
+                data = dict(self._data)
             data.update(fields)
             if event is not None:
-                data.setdefault('events', []).append(event)
+                data['events'] = [*data.get('events', []), event]
             data = self.redactor.redact_object(data)
             atomic_write_json(self.path, data, mode=0o600)
             self._data = data
