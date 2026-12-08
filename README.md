@@ -23,7 +23,7 @@ The [World-Model Field Guide](docs/world_model_field_guide.md) turns each story 
 
 ## Results at a glance
 
-On FourRooms, mean greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)** from validation (100..299) to sealed seeds (1000..1199). Five of six checkpoint-policy scores fell. Four rounds reused validation, which may have favored that split. The early planner's 4% used a different split.
+On FourRooms, mean greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)** from validation (100..299) to sealed seeds (1000..1199). The sealed results missed two targets, with mean greedy success at 66.0% against 68% and greedy goal visibility at 69.5% against 72%. Five of six checkpoint-policy scores fell. Four rounds reused validation, which may have favored that split.
 Across the three training seeds, greedy SD rose from 1.32 to 3.61 pp and stochastic SD from 2.29 to 3.12 pp. Each checkpoint saw 200 episodes per split. All six individual 95% binomial intervals for the change include zero. [Episode uncertainty and replay counts](docs/replays.md)
 At n=3, adjacent improvements are not separable from seed noise (Welch’s t); only the cumulative Exp 4b → Exp 5B-2 gain clears p≈0.045.
 The scope now covers **FourRooms + DoorKey-8x8 zero-retune transfer** with a Dreamer-style agent using selected DreamerV3 stabilization components, not full official DreamerV3.

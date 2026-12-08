@@ -16,6 +16,11 @@ import torch
 from .behavioural import rollout
 from .engine import DreamInspectorEngine
 
+
+class UnsupportedDiagnosticEnvironment(ValueError):
+    """The Field Guide has no probes for the checkpoint's environment."""
+
+
 LIMITS = (
     "Pixel controls match area on each branch's current frame. Shape, luminance and subsequent "
     "trajectories can differ. Yellow covers both key and door.",
@@ -104,12 +109,12 @@ def blindness_probe(rows, *, unmasked=None):
         reference = baseline["mean_v_60"]
         comparison = dict(unmasked_failures=baseline, masked_minus_unmasked_mean_v=(
             average - reference if average is not None and reference is not None else None))
-        if average is None or reference is None:
-            verdict, finding = "WARN", "INCONCLUSIVE"
-        elif average >= .5:
-            verdict, finding = "WARN", "HIGH_VALUE_DURING_FAILED_SEARCH"
-        else:
+        if average is not None and average < .5:
             verdict, finding = "PASS", "NO_SUSTAINED_HIGH_VALUE"
+        elif average is None or reference is None:
+            verdict, finding = "WARN", "INCONCLUSIVE"
+        else:
+            verdict, finding = "WARN", "HIGH_VALUE_DURING_FAILED_SEARCH"
     return dict(verdict=verdict, finding=finding, condition=condition, condition_win_rate=rate,
                 **window, **comparison,
                 rule="FAIL only for zero keyless wins and a cohort mean V >=0.5 at every decision "
@@ -170,7 +175,7 @@ def bottleneck_probe(rows):
 def diagnose(engine, episodes=50, seed_start=100, max_steps=200):
     doorkey = "DoorKey" in engine.env_id
     if not doorkey and "FourRooms" not in engine.env_id:
-        raise ValueError(f"Unsupported diagnostic environment {engine.env_id}")
+        raise UnsupportedDiagnosticEnvironment(f"Unsupported diagnostic environment {engine.env_id}")
     requested_max_steps = max_steps
     native_max_steps = engine.config["env"].get("max_steps") or engine.env.unwrapped.max_steps
     max_steps = min(requested_max_steps, native_max_steps)
@@ -212,10 +217,14 @@ def main(argv=None):
         parser.error("Use positive episode and step counts and episode seeds in [0, 2**31-1].")
     torch.set_num_threads(1)
     try:
-        with closing(DreamInspectorEngine(args.checkpoint, device=args.device, seed=args.seed_start)) as engine:
-            report = diagnose(engine, args.episodes, args.seed_start, args.max_steps)
+        engine = DreamInspectorEngine(args.checkpoint, device=args.device, seed=args.seed_start)
     except (ValueError, GymError) as exc:
         parser.error(str(exc))
+    with closing(engine):
+        try:
+            report = diagnose(engine, args.episodes, args.seed_start, args.max_steps)
+        except UnsupportedDiagnosticEnvironment as exc:
+            parser.error(str(exc))
     with args.checkpoint.open("rb") as stream:
         report["checkpoint_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"{report['env_id']} · {args.episodes} greedy episodes from seed {args.seed_start} · CPU · cap {report['max_steps']}")

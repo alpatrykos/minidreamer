@@ -1,10 +1,8 @@
 import hashlib
 import json
 from importlib.metadata import version
-import shutil
 import subprocess
 import sys
-import sysconfig
 
 import pytest
 
@@ -65,6 +63,15 @@ def test_blind_critic_window_excludes_terminal_and_requires_sustained_value():
     assert p["eligible_failures"] == 1 and p["condition_win_rate"] == .5
 
 
+@pytest.mark.parametrize("value, verdict, finding", [
+    (.49, "PASS", "NO_SUSTAINED_HIGH_VALUE"), (.5, "WARN", "INCONCLUSIVE"),
+])
+def test_masked_failure_value_without_ordinary_failures(value, verdict, finding):
+    probe = battery.blindness_probe([row(value=value)], unmasked=[row(won=True)])
+    assert (probe["verdict"], probe["finding"]) == (verdict, finding)
+    assert probe["masked_minus_unmasked_mean_v"] is None
+
+
 @pytest.mark.parametrize("v, expected", [(0, "PASS"), (.10, "WARN"), (.25, "FAIL"),
                                           (-.01, "FAIL"), (1.01, "FAIL")])
 def test_calibration_thresholds(v, expected):
@@ -121,9 +128,7 @@ def test_synthetic_fourrooms_cli_and_json_are_repeatable(tmp_path, capsys):
 def test_doorkey_cli_runs_keyless_and_both_colour_controls(tmp_path):
     checkpoint = _make_gaussian_mse_checkpoint(tmp_path, "MiniGrid-DoorKey-6x6-v0")
     dst = tmp_path / "doorkey.json"
-    cli = shutil.which("minidreamer-diagnose", path=sysconfig.get_path("scripts"))
-    assert cli is not None
-    proc = subprocess.run([cli, "--checkpoint",
+    proc = subprocess.run([sys.executable, "-m", "minidreamer.inspector.diagnose", "--checkpoint",
                            str(checkpoint), "--episodes", "2", "--max-steps", "4", "--json-out", str(dst)],
                           check=True, capture_output=True, text=True)
     report = json.loads(dst.read_text())
@@ -153,6 +158,15 @@ def test_cli_reports_effective_fourrooms_cap_and_rejects_unsupported_env(tmp_pat
     with pytest.raises(SystemExit) as exc:
         battery.main(["--checkpoint", str(checkpoint)])
     assert exc.value.code == 2 and "Unsupported diagnostic environment MiniGrid-Empty-8x8-v0" in capsys.readouterr().err
+
+
+def test_cli_preserves_rollout_errors(tmp_path, monkeypatch):
+    def failed_rollout(*args, **kwargs):
+        raise ValueError("Insufficient non-object pixels for matched placebo")
+
+    monkeypatch.setattr(battery, "rollout", failed_rollout)
+    with pytest.raises(ValueError, match="Insufficient non-object pixels"):
+        battery.main(["--checkpoint", str(_make_gaussian_mse_checkpoint(tmp_path))])
 
 
 @pytest.mark.parametrize("option", [("--seed-start", "-1"), ("--episodes", "0"), ("--max-steps", "0")])
