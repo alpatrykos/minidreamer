@@ -1,10 +1,16 @@
 """Pure dataclass validation and typed mapping conversion."""
 from dataclasses import fields, is_dataclass
+from datetime import date
 from collections.abc import Mapping
 from pathlib import Path
 import math
 import types
 from typing import get_args, get_origin, get_type_hints, Literal, Union
+
+
+def validate_price_date(value):
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError('prices_as_of must be a UTC date in YYYY-MM-DD format')
 
 
 def convert(value, annotation):
@@ -119,11 +125,17 @@ class Validated:
             _env({k: '1' for k in self.thread_env_vars})
             policy.validate_artifact_relpath(self.job_log_name)
         elif kind == 'ResourceRung':
+            if self.prices_as_of is not None:
+                validate_price_date(self.prices_as_of)
             if not self.gpu_type.strip() or {'securitytier', 'maxhourlyusd', 'cloudtype'} & {k.replace('_', '').replace('-', '').lower() for k in self.extra}:
                 raise ValueError('rung cannot override ladder invariants')
         elif kind == 'FallbackPolicy':
             if not self.ladder or not self.security_tier.strip():
                 raise ValueError('empty ladder or security tier')
+        elif kind == 'BudgetPolicy' and self.worst_case_wall_time_factor < 1:
+            raise ValueError('worst_case_wall_time_factor must be at least one')
+        elif kind == 'BudgetPlan':
+            validate_price_date(self.prices_as_of)
         elif kind == 'ArtifactClass':
             if not self.name.strip() or self.name == '*' or not self.patterns or not all(self.patterns):
                 raise ValueError('invalid artifact class')
@@ -131,6 +143,9 @@ class Validated:
             if not self.classes:
                 raise ValueError('empty pass')
         elif kind == 'ArtifactSyncPolicy':
+            steps = self.replay_sync_milestones
+            if len(steps) > 64 or len(set(steps)) != len(steps) or any(step <= 0 for step in steps):
+                raise ValueError('replay_sync_milestones requires up to 64 distinct positive steps')
             names = [c.name for c in self.classes]
             if not self.name.strip() or len(set(names)) != len(names) or not self.passes:
                 raise ValueError('invalid artifact policy')

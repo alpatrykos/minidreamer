@@ -54,10 +54,16 @@ class ManifestStore(Protocol):
 
 
 class JsonManifestStore:
-    def __init__(self, path, *, redactor=None):
+    def __init__(self, path, *, redactor=None, fresh=False):
         self.path = Path(path)
         self.redactor = redactor or SecretRegistry()
-        self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
+        if fresh:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write('{}')
+            self._data = {}
+        else:
+            self._data = json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def update(self, **fields):
         data = self.redactor.redact_object({**self._data, **fields})

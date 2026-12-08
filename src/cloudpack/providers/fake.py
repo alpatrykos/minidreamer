@@ -1,7 +1,16 @@
 """Scriptable deterministic provider; never accesses a network."""
 from dataclasses import replace
 from collections import deque
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tarfile
+import tempfile
+import uuid
 from .base import Instance, SshEndpoint, ProviderError, InvalidRequest
+from ..manifest import atomic_write_json
 
 
 class FakeProvider:
@@ -72,3 +81,76 @@ class FakeProvider:
     def list_instances(self, name_prefix=None):
         return [self.get(i.id) for i in self.instances.values()
                 if i.status != 'terminated' and (name_prefix is None or i.name.startswith(name_prefix))]
+
+
+class LocalFakeProvider(FakeProvider):
+    """CLI fake account confined to one output directory, shared across processes."""
+
+    def __init__(self, output):
+        super().__init__(hourly_usd=0)
+        self.output = Path(output).absolute()
+        self.staging_dir = self.output / '.cloudpack'
+        self.account = self.staging_dir / 'instances'
+        for directory in (self.output, self.staging_dir, self.account):
+            if '..' in directory.parts or any(p.is_symlink() for p in (directory, *directory.parents)):
+                raise ValueError('unsafe fake output directory')
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ledger = self.staging_dir / 'ledger.jsonl'
+        if ledger.is_symlink() or (ledger.exists() and (not ledger.is_file() or ledger.stat().st_nlink != 1)):
+            raise ValueError('unsafe fake ledger')
+
+    def create_snapshot(self, archive):
+        source = Path(__file__).resolve().parents[1] / 'remote/smoke_job.py'
+        with tarfile.open(archive, 'w:gz') as snapshot:
+            snapshot.add(source, arcname='smoke_job.py')
+
+    def _runtime(self, instance_id):
+        if not re.fullmatch(r'fake-[0-9a-f]{32}', instance_id):
+            raise InvalidRequest('invalid fake instance id')
+        path = self.account / instance_id
+        if path.is_symlink():
+            raise InvalidRequest('unsafe fake runtime')
+        return path
+
+    def create(self, request):
+        instance_id = 'fake-' + uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(dir=self.staging_dir) as work:
+            path = Path(work) / 'instance'
+            path.mkdir(mode=0o700)
+            atomic_write_json(path / 'instance.json', dict(name=request.name,
+                              createdAt=datetime.now(timezone.utc).isoformat()))
+            os.rename(path, self._runtime(instance_id))
+        return self.get(instance_id)
+
+    def get(self, instance_id):
+        path = self._runtime(instance_id) / 'instance.json'
+        if path.is_symlink() or not path.is_file():
+            raise InvalidRequest('fake instance is no longer active')
+        raw = json.loads(path.read_text())
+        return Instance(instance_id, raw['name'], 'running', 0.0, raw)
+
+    def list_instances(self, name_prefix=None):
+        instances = []
+        for path in sorted(self.account.glob('fake-*')):
+            try:
+                instance = self.get(path.name)
+            except (InvalidRequest, FileNotFoundError):
+                if path.exists():
+                    raise
+                continue  # Concurrent teardown.
+            if name_prefix is None or instance.name.startswith(name_prefix):
+                instances.append(instance)
+        return instances
+
+    def destroy(self, instance_id):
+        path = self._runtime(instance_id)
+        with tempfile.TemporaryDirectory(dir=self.staging_dir) as work:
+            try:
+                os.rename(path, Path(work) / 'retired')
+            except FileNotFoundError:
+                pass
+
+    def make_transport(self, instance, spec, run_dir):
+        from ..transport.fake import FakeTransport
+        self.get(instance.id)
+        return FakeTransport(self._runtime(instance.id), spec.layout.run_dir)

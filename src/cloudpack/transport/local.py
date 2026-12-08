@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from .base import CommandResult, TransferResult
 from ..security import SecurityPolicy
+from ..sync import private_directory
 
 
 class LocalTransport:
@@ -69,8 +70,12 @@ class LocalTransport:
             pairs.append((name, source, target))
         total = 0
         for name, source, target in pairs:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
+            private_directory(local, target.parent)
+            with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+                temporary = Path(stage) / 'file'
+                shutil.copyfile(source, temporary)
+                temporary.chmod(0o600)
+                temporary.replace(target)
             total += target.stat().st_size
         return TransferResult(tuple(p[0] for p in pairs), total)
 

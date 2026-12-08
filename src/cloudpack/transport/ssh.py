@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 from cloudpack.providers.runpod import SshTarget
 from cloudpack.security import validate_remote_path
+from cloudpack.sync import private_directory
 
 DEFAULT_SSH_PROBE_TIMEOUT_SECONDS = 20.0
 
@@ -57,16 +58,28 @@ class OpenSshTransport:
                 raise ValueError('files-from comment prefix forbidden')
         if self._protect_args is None:
             self._protect_args = rsync_supports_protect_args(run=self.runner)
-        Path(local_root).mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w') as listing:
+        destination = Path(local_root).absolute()
+        if any(p.is_symlink() for p in (destination, *destination.parents)):
+            raise ValueError('symlink download destination')
+        private_directory(destination, destination)
+        with tempfile.NamedTemporaryFile(mode='w') as listing, tempfile.TemporaryDirectory(dir=destination) as stage:
             listing.write('\n'.join(files) + '\n')
             listing.flush()
             command = rsync_download_command(self.target, self.private_key, remote_dir=remote_root,
-                local_dir=local_root, protect_args=self._protect_args, **self.options)
+                local_dir=stage, protect_args=self._protect_args, **self.options)
             command[1] = '-rz' if compress else '-r'
             command[2:2] = ['--files-from=' + listing.name, '--partial', '--timeout=' + str(max(1, int(timeout_s)))]
             self.runner(command, check=True, capture_output=True, text=True, timeout=timeout_s)
-        return TransferResult(tuple(files), sum((Path(local_root) / f).stat().st_size for f in files))
+            total = 0
+            for name in files:
+                source, target = Path(stage) / name, destination / name
+                if source.resolve() != source or not source.is_file() or source.stat().st_nlink != 1:
+                    raise ValueError('invalid rsync download')
+                private_directory(destination, target.parent)
+                source.chmod(0o600)
+                total += source.stat().st_size
+                source.replace(target)
+        return TransferResult(tuple(files), total)
 
 
 def shell_join(command: Sequence[str]) -> str:

@@ -163,6 +163,8 @@ def test_ssh_argv_and_permissions(tmp_path):
     calls=[]
     def runner(argv,**kw):
         calls.append(argv)
+        if argv[0] == 'rsync' and '--files-from=' in ' '.join(argv):
+            (Path(argv[-1]) / 'one.txt').write_text('ok')
         return SimpleNamespace(returncode=0,stdout='openrsync',stderr='')
     t=OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,runner=runner)
     assert (tmp_path/'known_hosts').stat().st_mode & 0o777==0o600
@@ -412,11 +414,11 @@ def test_periodic_refresh_growing_logs_and_interrupt(rig):
     from cloudpack.artifacts import Inventory, InventoryEntry
     c = prepared_controller(rig)
     policy = replace(c.spec.artifacts,passes=(SyncPass(('telemetry',),required=False),),on_required_sync_failure='hold')
-    c.supervisor = SimpleNamespace(inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+    c.supervisor = SimpleNamespace(inventory=lambda **kwargs:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
     sizes = iter((2,4)); downloads=[]
     def download(*a,**k):
         downloads.append(k['files'])
-        path=c.spec.local_output_dir/'one/train.log';path.parent.mkdir(exist_ok=True)
+        path=Path(a[1])/'one/train.log';path.parent.mkdir(exist_ok=True)
         path.write_text('x'*next(sizes))
     c.transport.download=download
     c.sleep=lambda _:pytest.fail('periodic sync entered hold')
@@ -573,7 +575,11 @@ def test_reap_retries_and_skips_malformed_timestamps(rig,monkeypatch):
 def test_ssh_empty_comment_guard_mode_and_probe_cache(tmp_path):
     key=tmp_path/'key';key.write_text('private');key.chmod(0o600)
     calls=[]
-    def runner(argv,**kw):calls.append(argv);return SimpleNamespace(returncode=0,stdout='--protect-args',stderr='')
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        if any(arg.startswith('--files-from=') for arg in argv):
+            (Path(argv[-1]) / 'file').write_text('data')
+        return SimpleNamespace(returncode=0,stdout='--protect-args',stderr='')
     with pytest.raises(ValueError,match='host_key_mode'):
         OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,host_key_mode='typo',runner=runner)
     transport=OpenSshTransport(SshEndpoint('127.0.0.1'),key,run_dir=tmp_path,runner=runner)
@@ -595,11 +601,11 @@ def test_manifest_symlink_refused_without_reading(rig,tmp_path):
 def test_no_telemetry_fallback_and_empty_sync(rig):
     from cloudpack.artifacts import Inventory
     c=prepared_controller(rig)
-    c.supervisor=SimpleNamespace(inventory=lambda sync_pass=None:Inventory(()))
+    c.supervisor=SimpleNamespace(inventory=lambda **kwargs:Inventory(()))
     c.transport.download=lambda *a,**k:pytest.fail('empty transfer')
     c._sync();assert c.code==0
     calls=[]
-    def inventory(sync_pass=None):calls.append(1);raise OSError('offline')
+    def inventory(**kwargs):calls.append(1);raise OSError('offline')
     c.supervisor.inventory=inventory
     c._sync(replace(c.spec.artifacts,classes=(ArtifactClass('final',('final.txt',)),),
                     passes=(SyncPass(('final',)),),remote_retention=()))
@@ -613,6 +619,68 @@ def test_remote_deadline_maps_to_budget_stop(rig):
     c.supervisor=SimpleNamespace(status=lambda:status,set_deadline=lambda _:None)
     c._execute()
     assert (c.status,c.code)==('budget_stopped',1)
+
+
+def test_wall_stop_recovers_rolling_replay_after_jobs_stop(rig):
+    import hashlib
+    import tarfile
+    spec, provider, transport, ledger = rig
+    program = """from pathlib import Path
+import sys, time
+job = Path(sys.argv[1])
+replay = job / 'replay'
+replay.mkdir()
+for i in range(120):
+    (replay / str(i)).write_text(str(i))
+(job / 'final.txt').write_text('checkpoint')
+time.sleep(60)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)),
+                   artifacts=replace(spec.artifacts, replay_sync_on_wall_stop=True),
+                   security=replace(spec.security, max_inventory_entries=4))
+    c = controller((spec, provider, transport, ledger))
+    run = transport.run
+    def observe(argv, **kwargs):
+        result = run(argv, **kwargs)
+        if 'status' in argv and (Path(spec.layout.run_dir) / 'one/final.txt').exists():
+            c.stop_at = 0
+        return result
+    transport.run = observe
+    result = c.run()
+    assert result.status == 'budget_stopped' and result.manifest['sync_checksum_verified']
+    relative = 'one/replay/wall-stop.tar'
+    archive = spec.local_output_dir / relative
+    assert result.manifest['sync_sha256'][relative] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with tarfile.open(archive) as bundle:
+        assert len(bundle.getmembers()) == 120
+        assert bundle.extractfile('119').read() == b'119'
+    assert result.manifest['teardown_verified']
+
+
+def test_requested_bundle_arrives_while_job_is_running(rig):
+    spec, provider, transport, ledger = rig
+    program = """from pathlib import Path
+import sys, time
+job = Path(sys.argv[1])
+(job / 'replay').mkdir()
+temporary = job / 'bundle.tmp'
+temporary.write_bytes(b'published snapshot')
+temporary.replace(job / 'replay/step-4.tar')
+time.sleep(60)
+"""
+    spec = replace(spec, pack=replace(spec.pack, jobs=(JobSpec('one', (sys.executable, '-c', program, '{job_dir}')),)),
+                   artifacts=replace(spec.artifacts, replay_sync_milestones=(4,)))
+    c = controller((spec, provider, transport, ledger))
+    sleep = c.sleep
+    def observe(seconds):
+        if c.state == 'EXECUTE' and c.delivered_replay:
+            assert (spec.local_output_dir / 'one/replay/step-4.tar').read_bytes() == b'published snapshot'
+            c.stop_at = 0
+        sleep(seconds)
+    c.sleep = observe
+    result = c.run()
+    assert result.status == 'budget_stopped' and result.manifest['sync_checksum_verified']
+    assert c.delivered_replay == {'one/replay/step-4.tar'}
 
 
 def test_audit_does_not_match_another_provider(rig,capsys):
@@ -654,10 +722,11 @@ def test_execute_two_periodic_ticks_then_ctrl_c_returns_result(rig):
     running=TelemetryStatus(1,'running',(),now[0],None,10,(),0)
     def upload(*args):
         c.supervisor=SimpleNamespace(status=lambda:running,stop=lambda **kw:replace(running,phase='finished'),
-            inventory=lambda sync_pass=None:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log'),)))
+            inventory=lambda **kwargs:Inventory((InventoryEntry('one/train.log',1,'one',relpath='train.log',
+                sha256='2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881'),)))
     c._upload=upload
     def download(*a,**kw):
-        target=s.local_output_dir/'one/train.log';target.parent.mkdir(exist_ok=True)
+        target=Path(a[1])/'one/train.log';target.parent.mkdir(exist_ok=True)
         if c.state=='EXECUTE':ticks.append(1)
         target.write_text('x'*(len(ticks)+1 if c.state=='EXECUTE' else 1))
     t.download=download

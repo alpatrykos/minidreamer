@@ -1,12 +1,16 @@
 """Budget arithmetic; no provider calls."""
 import math
 import shutil
+from datetime import datetime, timezone
 from .spec import BudgetPolicy, BudgetPlan
 
 
 def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
-         balance_usd=None, max_hourly_usd=None, allow_zero_hourly=False):
+         balance_usd=None, max_hourly_usd=None, allow_zero_hourly=False, prices_as_of=None):
     policy.validate()
+    stamp = datetime.now(timezone.utc).date().isoformat() if prices_as_of is None else prices_as_of
+    from .validation import validate_price_date
+    validate_price_date(stamp)
     def number(value, name, minimum=0):
         if type(value) not in (int, float) or not math.isfinite(value) or value < minimum:
             raise ValueError(f'invalid {name}')
@@ -19,27 +23,29 @@ def plan(policy, *, hourly_usd, expected_minutes, wall_time_factor=1.0,
             number(value, name)
     balance = balance_usd if balance_usd is not None else policy.assumed_balance_usd
     if type(hourly_usd) not in (int, float) or not math.isfinite(hourly_usd) or hourly_usd < 0:
-        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate')
+        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate', stamp)
     # Paid providers historically reject zero quotes. A zero-dollar policy or
     # an explicitly free provider opts into wall-clock-only accounting.
     if hourly_usd == 0 and not allow_zero_hourly and policy.max_run_usd != 0:
-        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate')
+        return BudgetPlan(0.0, 0, 0, 0, None, balance, 'invalid hourly rate', stamp)
     ttl = policy.max_wall_minutes if hourly_usd == 0 else min(policy.max_wall_minutes, policy.max_run_usd / hourly_usd * 60)
-    stop = ttl - policy.sync_reserve_minutes
+    stop = ttl - policy.sync_reserve_minutes - policy.setup_budget_minutes
     worst = hourly_usd * ttl / 60
-    expected = None if expected_minutes is None else hourly_usd * expected_minutes * wall_time_factor / 60
+    typical = None if expected_minutes is None else expected_minutes * wall_time_factor
+    expected = None if typical is None else hourly_usd * (typical + policy.setup_budget_minutes) / 60
     refusal = None
     if max_hourly_usd is not None and hourly_usd > max_hourly_usd:
         refusal = 'hourly price ceiling exceeded'
     elif stop <= 0:
-        refusal = 'no job time after sync reserve'
-    elif expected_minutes is not None and expected_minutes * wall_time_factor + policy.sync_reserve_minutes > ttl:
-        refusal = 'expected duration exceeds TTL'
+        refusal = 'no job time after setup and sync reserves' if policy.setup_budget_minutes else 'no job time after sync reserve'
+    elif typical is not None and typical * policy.worst_case_wall_time_factor + policy.setup_budget_minutes + policy.sync_reserve_minutes > ttl:
+        refusal = ('expected duration exceeds TTL' if policy.worst_case_wall_time_factor == 1 and not policy.setup_budget_minutes
+                   else 'worst-case duration exceeds TTL')
     elif worst > 0 and balance is None and policy.on_unknown_balance == 'abort':
         refusal = 'unknown balance'
     elif worst > 0 and balance is not None and balance - worst < policy.min_balance_reserve_usd:
         refusal = 'insufficient balance reserve'
-    return BudgetPlan(hourly_usd, ttl, max(0.0, stop), worst, expected, balance, refusal)
+    return BudgetPlan(hourly_usd, ttl, max(0.0, stop), worst, expected, balance, refusal, stamp)
 
 
 def check_local_disk_preflight(path, *, estimate_gb, safety_factor=1.25, local_min_free_gb=5,

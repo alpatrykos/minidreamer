@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from .base import CommandResult, TransferResult
 from ..providers.colab import command_prefix, session_name
 from ..security import SecurityPolicy
+from ..sync import private_directory
 
 
 def absolute_path(value):
@@ -123,7 +124,7 @@ class ColabTransport:
         targets = [(name, safe_target(name)) for name in files]
         total = 0
         for name, target in targets:
-            target.parent.mkdir(parents=True, exist_ok=True)
+            private_directory(root, target.parent)
             fd, temporary = tempfile.mkstemp(prefix='.colab-', dir=target.parent)
             os.close(fd)
             try:

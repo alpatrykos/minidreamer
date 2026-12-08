@@ -8,6 +8,7 @@ import argparse
 import fcntl
 import stat
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -107,6 +108,11 @@ def config(path):
             number(data[field])
     if 'deadline_epoch' in data:
         number(data['deadline_epoch'])
+    if 'setup_deadline_epoch' in data or 'execution_budget_seconds' in data:
+        number(data['setup_deadline_epoch'])
+        number(data['execution_budget_seconds'], positive=True)
+        if data['setup_deadline_epoch'] >= data['deadline_epoch']:
+            raise ValueError('setup must leave time for execution')
     if 'poll_interval_seconds' in data:
         number(data['poll_interval_seconds'], positive=True)
     env_check({k: '1' for k in data.get('thread_env_vars', [])})
@@ -271,10 +277,89 @@ def select(entries, rule, exit_codes):
     return sorted(result, key=lambda e: e['path'])
 
 
+def digest(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('checksum requires a regular file')
+        value = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(chunk)
+        return value.hexdigest()
+
+
+def bundle_stopped_replay(job_dir, reserve_bytes):
+    replay = contained(job_dir / 'replay', job_dir)
+    if not replay.is_dir():
+        raise ValueError('missing stopped replay directory')
+    target = contained(replay / 'wall-stop.tar', job_dir)
+    with tempfile.TemporaryDirectory(dir=job_dir) as temporary:
+        # Stage outside replay so the archive cannot include itself.
+        staged = Path(temporary) / 'wall-stop.tar'
+        with tarfile.open(staged, mode='w|') as archive:
+            for base, directories, files in os.walk(replay, onerror=raise_walk_error):
+                for name in directories:
+                    contained(Path(base) / name, job_dir)
+                for name in files:
+                    path = contained(Path(base) / name, job_dir)
+                    if path == target:
+                        continue
+                    relative = safe_relative(path.relative_to(replay).as_posix())
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                        info = os.fstat(stream.fileno())
+                        if not stat.S_ISREG(info.st_mode):
+                            raise ValueError('replay contains a special file')
+                        if shutil.disk_usage(job_dir).free < reserve_bytes + info.st_size + tarfile.RECORDSIZE * 2:
+                            raise OSError('insufficient remote disk to stage replay')
+                        member = tarfile.TarInfo(relative)
+                        member.size, member.mode = info.st_size, 0o600
+                        archive.addfile(member, stream)
+                        archive.members.clear()  # A large replay must not build an in-memory tar index.
+        staged.chmod(0o600)
+        os.replace(staged, target)
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def replay_inventory(data, steps, wall_stop=False, *, ready_only=False, delivered=()):
+    """Immutable checkpoint + replay bundles. Direct lookup costs O(jobs * steps)."""
+    if (not isinstance(steps, list) or not (steps or wall_stop) or len(steps) > 64
+            or any(type(n) is not int or n <= 0 for n in steps) or len(set(steps)) != len(steps)):
+        raise ValueError('invalid replay milestones')
+    root = Path(data['run_dir'])
+    entries = []
+    for job in data['jobs']:
+        directory = contained(Path(job['job_dir']), root)
+        relatives = [f'replay/step-{step}.tar' for step in steps]
+        if wall_stop:
+            reserve = data.get('artifacts', {}).get('remote_min_free_gb', 0)
+            bundle_stopped_replay(directory, reserve * 1e9)
+            relatives.append('replay/wall-stop.tar')
+        for relative in relatives:
+            path = contained(directory / relative, root)
+            name = path.relative_to(root).as_posix()
+            if ready_only and name in delivered:
+                continue
+            try:
+                metadata = path.stat()
+            except FileNotFoundError:
+                if ready_only:
+                    continue
+                raise
+            entries.append(dict(path=name, job=job['name'], relpath=relative,
+                                size_bytes=metadata.st_size, mtime=metadata.st_mtime,
+                                artifact_class='replay', sha256=digest(path)))
+    return entries
+
+
 def prune(data):
     removed = 0
-    entries = list(scan(data))
-    for rule in data.get('artifacts', {}).get('remote_retention', []):
+    rules = data.get('artifacts', {}).get('remote_retention', [])
+    if not rules:
+        return 0
+    entries = list(scan(data, {rule['artifact_class'] for rule in rules}))
+    for rule in rules:
         matching = [e for e in entries if e['artifact_class'] == rule['artifact_class']]
         kept = {e['path'] for e in select(matching, {'classes': [rule['artifact_class']],
                                                    'keep_newest': rule['keep_newest']}, {})}
@@ -323,8 +408,11 @@ def supervise(data, pid_fd):
     deadline_seen = False
     reason = [None]
     stopping_at = None
+    setup_start = time.monotonic()
+    execution_start = None
     status = dict(schema=1, phase='starting', jobs=[], heartbeat_at=time.time(), stop_reason=None,
-                  disk_free_gb=0, gpu_util_percent=[], pruned_files=0)
+                  disk_free_gb=0, gpu_util_percent=[], pruned_files=0,
+                  execution_started_at=None, execute_seconds=0.0)
     for job in data['jobs']:
         status['jobs'].append(dict(name=job['name'], state='pending', exit_code=None,
                                   started_at=None, finished_at=None, last_line=''))
@@ -336,7 +424,11 @@ def supervise(data, pid_fd):
     os.fsync(pid_fd)
     def publish():
         status['heartbeat_at'] = time.time()
-        status['gpu_util_percent'] = gpu_utilization()
+        status['setup_seconds'] = (execution_start or time.monotonic()) - setup_start
+        if execution_start is not None:
+            status['execute_seconds'] = time.monotonic() - execution_start
+        if not data.get('simulated_hardware'):
+            status['gpu_util_percent'] = gpu_utilization()
         status['stop_reason'] = reason[0]
         for job, state in zip(data['jobs'], status['jobs']):
             state['last_line'] = tail(Path(job['job_dir']) / data.get('job_log_name', 'train.log'))
@@ -347,6 +439,9 @@ def supervise(data, pid_fd):
         status['disk_free_gb'] = data.get('disk_free_override_gb', shutil.disk_usage(root).free / 1e9)
         if status['disk_free_gb'] < data.get('artifacts', {}).get('remote_min_free_gb', data.get('remote_min_free_gb', 0)):
             reason[0] = reason[0] or 'low_disk'
+        if (execution_start is None and data.get('setup_deadline_epoch') is not None
+                and time.time() >= data['setup_deadline_epoch']):
+            reason[0] = reason[0] or 'setup_budget_exceeded'
         try:
             deadline_path = contained(root / 'deadline.json', root)
             if deadline_path.exists():
@@ -406,6 +501,12 @@ def supervise(data, pid_fd):
                     status['phase'] = 'setup_failed'
                     publish()
                     return status
+        guard()
+        if not reason[0]:
+            execution_start = time.monotonic()
+            status['execution_started_at'] = time.time()
+            if data.get('execution_budget_seconds') is not None:
+                min_deadline = min(min_deadline, status['execution_started_at'] + data['execution_budget_seconds'])
         status['phase'] = 'running'
         parallel = min(data.get('max_parallel') or len(data['jobs']), len(data['jobs']))
         threads = data.get('threads_per_job') or max(1, min(4, (os.cpu_count() or 1) // parallel))
@@ -567,7 +668,18 @@ def main():
         rule = json.loads(args.pass_json)
         # Validate before walking; select also validates the pass for prune callers.
         select((), rule, codes)
-        return {'entries': select(scan(data, rule['classes']), rule, codes)}
+        if 'replay_steps' in rule:
+            wall_stop = rule.get('wall_stop', False)
+            if wall_stop and status.get('phase') != 'finished':
+                raise ValueError('wall-stop replay requires a stopped supervisor')
+            return {'entries': replay_inventory(data, rule['replay_steps'], wall_stop,
+                              ready_only=rule.get('ready_only', False), delivered=set(rule.get('delivered', [])))}
+        entries = select(scan(data, rule['classes']), rule, codes)
+        hash_classes = set(rule.get('checksum_classes', ()))
+        for entry in entries:
+            if entry['artifact_class'] in hash_classes:
+                entry['sha256'] = digest(contained(root / entry['path'], root))
+        return {'entries': entries}
     if args.command == 'set-deadline':
         path = contained(root / 'deadline.json', root)
         # flock serializes competing earlier-only updates on POSIX pods.
@@ -579,6 +691,8 @@ def main():
             # Tighten the independent boot watchdog, never extend it.
             boot = Path('/run/cloudpack-deadline')
             try:
+                if data.get('simulated_hardware'):
+                    return {'deadline_epoch': epoch}
                 previous_boot = int(boot.read_text())
                 # A JSON integer is also the plain digits the boot shell reads.
                 # The job deadline may be earlier to reserve time for syncing.

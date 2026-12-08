@@ -1,5 +1,6 @@
 """JSON-only cloudpack operator commands. Unknown balance needs --assume-balance-usd in the adapter."""
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import math
@@ -8,11 +9,34 @@ from pathlib import Path
 import tempfile
 import time
 
+from .artifacts import builtin_policy
 from .lifecycle import RunController
 from .manifest import RunLedger
 from .providers.runpod import RunPodProvider
 from .security import SecretRegistry
 from .spec import RunSpec
+
+PROVIDERS = ('runpod', 'colab', 'fake')
+
+
+def local_path(path):
+    # macOS /tmp is a system alias. Keep user-supplied symlinks visible to validation.
+    path = Path(path).absolute()
+    if path.is_relative_to('/tmp'):
+        return Path('/tmp').resolve() / path.relative_to('/tmp')
+    return path
+
+
+def artifact_options(policy, args):
+    if args.sync_policy:
+        selected = builtin_policy(args.sync_policy, classes=policy.classes)
+        policy = replace(policy, name=selected.name, passes=selected.passes, remote_retention=selected.remote_retention)
+    if args.sync_replay_at_step is not None:
+        policy = replace(policy, replay_sync_milestones=tuple(args.sync_replay_at_step))
+    if args.sync_replay_on_wall_stop:
+        policy = replace(policy, replay_sync_on_wall_stop=True)
+    policy.validate()
+    return policy
 
 
 def load_spec(value):
@@ -25,17 +49,32 @@ def main(argv=None, *, provider=None, ledger=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('plan', 'run'):
         p = commands.add_parser(name, allow_abbrev=False)
-        p.add_argument('--spec', required=True)
+        source = p.add_mutually_exclusive_group(required=True)
+        source.add_argument('--spec')
+        source.add_argument('--smoke', action='store_true')
+        p.add_argument('--provider', choices=PROVIDERS)
+        p.add_argument('--output-dir', type=Path)
+        p.add_argument('--worst-case-wall-time-factor', type=float)
+        p.add_argument('--setup-budget-minutes', type=float)
+        p.add_argument('--strict-gpu-attestation', action='store_true', default=None)
+        p.add_argument('--sync-policy', choices=('minimal', 'essential', 'full'))
+        p.add_argument('--sync-replay-at-step', type=int, action='append')
+        p.add_argument('--sync-replay-on-wall-stop', action='store_true')
     p = commands.add_parser('status', allow_abbrev=False)
+    p.add_argument('--provider', choices=PROVIDERS)
     p.add_argument('--run-dir', required=True, type=Path)
     p = commands.add_parser('sync', allow_abbrev=False)
     p.add_argument('--colab-auth', choices=('oauth2', 'adc'))
     p.add_argument('--colab-config')
     p.add_argument('--manifest', required=True, type=Path)
-    p.add_argument('--policy', choices=('minimal', 'essential', 'full'))
+    p.add_argument('--provider', choices=PROVIDERS)
+    p.add_argument('--policy', '--sync-policy', dest='sync_policy', choices=('minimal', 'essential', 'full'))
+    p.add_argument('--sync-replay-at-step', type=int, action='append')
+    p.add_argument('--sync-replay-on-wall-stop', action='store_true')
     for name in ('audit', 'reap'):
         p = commands.add_parser(name, allow_abbrev=False)
-        p.add_argument('--provider', choices=('runpod', 'colab'), default='runpod')
+        p.add_argument('--provider', choices=PROVIDERS, default='runpod')
+        p.add_argument('--output-dir', type=Path, help='fake account directory')
         p.add_argument('--colab-auth', choices=('oauth2', 'adc'))
         p.add_argument('--colab-config')
         p.add_argument('--prefix', required=True)
@@ -51,55 +90,79 @@ def main(argv=None, *, provider=None, ledger=None):
     def output(value):
         print(json.dumps(redactor.redact_object(value), indent=2))
     try:
-        ledger = ledger or RunLedger(redactor=redactor)
+        fake_output = local_path(getattr(args, 'output_dir', None) or '/tmp/cloudpack_smoke')
+        if args.command == 'status':
+            manifest = json.loads((args.run_dir / 'remote_runpod_job.json').read_text())
+            if args.provider and args.provider != manifest['spec']['provider']:
+                raise ValueError('provider does not match manifest')
+            output(manifest)
+            return 0
+        provider_name, options = args.provider, {}
         if args.command in ('plan', 'run'):
-            spec = load_spec(args.spec)
+            from .smoke import smoke_spec
+            spec = smoke_spec(fake_output) if args.smoke else load_spec(args.spec)
+            if args.provider and args.provider != spec.provider:
+                raise ValueError('provider does not match spec')
+            provider_name, options = spec.provider, spec.provider_options
+            target = local_path(args.output_dir or spec.local_output_dir)
+            budget = {k: getattr(args, k) for k in ('worst_case_wall_time_factor', 'setup_budget_minutes')
+                      if getattr(args, k) is not None}
+            spec = replace(spec, local_output_dir=target, budget=replace(spec.budget, **budget),
+                           artifacts=artifact_options(spec.artifacts, args),
+                           strict_gpu_attestation=spec.strict_gpu_attestation or bool(args.strict_gpu_attestation))
+            fake_output = target
         if args.command == 'sync':
             manifest = json.loads(args.manifest.read_text())
+            saved = manifest['spec']
+            if args.provider and args.provider != saved['provider']:
+                raise ValueError('provider does not match manifest')
+            provider_name = saved['provider']
+            fake_output = local_path(args.manifest.parent)
+            options = dict(saved.get('provider_options', {}))
+            if options.get('auth_mode') == '<redacted>':
+                options['auth_mode'] = None
+            if options.get('ssh_private_key') == '<redacted>':
+                options['ssh_private_key'] = manifest.get('identity_file')
         if provider is None:
-            provider_name = getattr(args, 'provider', 'runpod')
-            options = {}
-            if args.command in ('plan', 'run'):
-                provider_name, options = spec.provider, spec.provider_options
-            if args.command == 'sync':
-                saved = manifest['spec']
-                provider_name = saved['provider']
-                options = dict(saved.get('provider_options', {}))
-                # Manifests redact sensitive option names, including these
-                # non-credential settings. Never pass the placeholder to CLI.
-                if options.get('auth_mode') == '<redacted>':
-                    options['auth_mode'] = None
-                if options.get('ssh_private_key') == '<redacted>':
-                    options['ssh_private_key'] = manifest.get('identity_file')
-            if provider_name == 'colab':
+            if provider_name == 'fake':
+                from .providers.fake import LocalFakeProvider
+                provider = LocalFakeProvider(fake_output)
+            elif provider_name == 'colab':
                 from .providers.colab import ColabProvider
                 provider = ColabProvider(colab_bin=options.get('colab_bin', 'colab'),
                     auth_mode=getattr(args, 'colab_auth', None) or options.get('auth_mode'),
                     config_path=getattr(args, 'colab_config', None) or options.get('config_path'),
                     ssh_private_key=options.get('ssh_private_key'), redactor=redactor)
-            else:
+            elif provider_name == 'runpod':
                 provider = RunPodProvider(os.environ.get('RUNPOD_API_KEY', ''), redactor=redactor)
-        if args.command == 'status':
-            output(json.loads((args.run_dir / 'remote_runpod_job.json').read_text()))
-            return 0
+            else:
+                raise ValueError('unknown provider')
+        if ledger is None:
+            ledger = (RunLedger(fake_output / '.cloudpack/ledger.jsonl', redactor=redactor)
+                      if provider_name == 'fake' else RunLedger(redactor=redactor))
         if args.command in ('plan', 'run'):
-            controller = RunController(spec, provider, ledger=ledger, redactor=redactor)
+            controller = RunController(spec, provider, ledger=ledger, redactor=redactor,
+                                       poll_interval=0.05 if provider_name == 'fake' else 30)
             if args.command == 'run':
-                return controller.run().exit_code
-            with tempfile.TemporaryDirectory() as directory:
+                result = controller.run()
+                if 'error' in result.manifest:
+                    output(result.manifest)
+                return result.exit_code
+            with tempfile.TemporaryDirectory(dir=getattr(provider, 'staging_dir', None)) as directory:
                 _, runnable, report = controller.preflight(directory, offline=True)
             output(report)
             return 0 if runnable else 2
         if args.command == 'sync':
-            from .artifacts import builtin_policy
             from .manifest import JsonManifestStore
             from .lifecycle import SupervisorClient
             from .transport.ssh import OpenSshTransport
             spec_data = dict(manifest['spec'])
             spec_data['ssh_private_key'] = manifest['identity_file']
             spec = RunSpec.from_mapping(spec_data)
+            if provider_name == 'fake':
+                spec = replace(spec, local_output_dir=fake_output)
             instance_id = manifest['instance']['id']
-            with tempfile.TemporaryDirectory() as directory:
+            with tempfile.TemporaryDirectory(dir=getattr(provider, 'staging_dir', None)) as directory:
                 if hasattr(provider, 'make_transport'):
                     from .providers.base import Instance
                     transport = provider.make_transport(Instance(**manifest['instance']), spec, directory)
@@ -111,10 +174,10 @@ def main(argv=None, *, provider=None, ledger=None):
                 controller.manifest = JsonManifestStore(args.manifest, redactor=redactor)
                 controller.supervisor = SupervisorClient(transport, spec.layout.run_dir + '/supervisor.py', spec.layout.run_dir, security=spec.security, redactor=redactor)
                 controller.telemetry = controller.supervisor.status()
-                controller.status, controller.code = 'succeeded', 0
+                controller.status, controller.code = manifest.get('status', 'succeeded'), 0
                 controller.ttl_at = controller.clock()
-                controller._sync(builtin_policy(args.policy, classes=spec.artifacts.classes) if args.policy else None)
-                controller.manifest.update(sync_status=controller.status)
+                controller._sync(artifact_options(spec.artifacts, args))
+                controller.manifest.update(sync_status=controller.status if controller.code else 'succeeded')
                 return controller.code
         if not args.prefix or not args.prefix.strip():
             raise ValueError('nonempty prefix required')
