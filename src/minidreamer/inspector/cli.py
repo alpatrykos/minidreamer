@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from minidreamer.inspector.engine import DreamInspectorEngine
+from minidreamer.inspector.engine import DreamInspectorEngine, MASK_TARGETS
 from minidreamer.inspector.exporter import export_standalone_html
 from minidreamer.inspector.server import DEFAULT_HOST, DEFAULT_PORT, run_inspector_server
 
@@ -118,6 +118,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional dream recording stride on non-goal steps in --export-html mode (default: 8).",
     )
+    parser.add_argument("--persistent-mask", action="append", choices=MASK_TARGETS[1:], default=[],
+                        help="Embed an 80-step persistent rollout for this target (repeatable).")
     return parser
 
 
@@ -142,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 horizon=args.horizon,
                 dream_stride=args.dream_stride,
+                persistent_targets=args.persistent_mask,
             )
             print(json.dumps(summary, indent=2))
             return 0

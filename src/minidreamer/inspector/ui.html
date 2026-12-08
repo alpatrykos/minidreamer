@@ -580,12 +580,6 @@
       </div>
       <div id="meta-line" class="meta-line">Loading checkpoint metadata...</div>
     </div>
-    <div class="ctrl-group">
-      <button id="cf-toggle-btn" class="cf-toggle" title="Toggle the selected mask before encoding (Key: G)">
-        <span class="switch-pill"></span>
-        <span>Toggle Mask (Counterfactual)</span>
-      </button>
-    </div>
   </div>
 
   <div id="error-banner" class="error-banner"></div>
@@ -644,7 +638,14 @@
 
   <div class="controls-bar"><label>Counterfactual Mask
     <select id="mask-select"><option value="none">Off</option><option value="green">Green (Goal)</option><option value="yellow">Yellow (Key/Door)</option><option value="red">Red/Orange</option><option value="blue">Blue</option><option value="all_chroma">Grayscale</option></select>
-  </label></div>
+  </label>    <div class="ctrl-group">
+      <button id="cf-toggle-btn" class="cf-toggle" title="Erase target at this step (Key: G)">
+        <span class="switch-pill"></span>
+        <span>Erase target at this step</span>
+      </button>
+    </div>
+<label><input id="hold-mask" type="checkbox"> Hold mask for whole episode</label></div>
+  <div id="hold-panel" class="card" style="display:none"><strong id="hold-outcome"></strong><p>Deterministic greedy rollout from the same seed. Scrub the actual masked trajectory.</p><input id="hold-scrub" type="range" min="0" value="0"><div class="frame-pair"><img id="hold-frame" class="pixel-img" alt="Persistent masked observation"><div id="hold-detail"></div></div></div>
   <!-- COUNTERFACTUAL DELTA BANNER -->
   <div id="cf-banner" class="cf-banner">
     <div>
@@ -675,7 +676,7 @@
           <img id="img-obs-cf" class="pixel-img cf-border" alt="Counterfactual masked observation">
         </div>
       </div>
-      <div id="obs-stats" class="stat-row"></div>
+      <div id="action-shift"></div><p id="critic-note"></p><div id="obs-stats" class="stat-row"></div>
     </div>
 
     <!-- 2. RECONSTRUCTION -->
@@ -827,7 +828,7 @@
 
 <script id="minidreamer-replay-data" type="application/json">__MINIDREAMER_EMBEDDED_DATA__</script>
 <script>
-(() => {
+(async () => {
   "use strict";
 
   const MODE = "__MINIDREAMER_MODE__";
@@ -835,6 +836,11 @@
   try {
     const raw = document.getElementById("minidreamer-replay-data").textContent.trim();
     if (raw && raw !== "null") EMBEDDED = JSON.parse(raw);
+    if (EMBEDDED && EMBEDDED.encoding === "gzip-base64") {
+      const bytes = Uint8Array.from(atob(EMBEDDED.payload), c => c.charCodeAt(0));
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      EMBEDDED = JSON.parse(await new Response(stream).text());
+    }
   } catch (err) {
     console.error("Failed to parse embedded replay data:", err);
   }
@@ -849,6 +855,7 @@
     dreamTimer: null,
     playTimer: null,
     busy: false,
+    pendingRequests: 0,
     snapshot: null,
     metadata: null,
     // Replay state
@@ -944,12 +951,13 @@
   }
 
   function activeMetadata() {
-    if (state.mode === "replay" && EMBEDDED) return EMBEDDED.metadata;
+    if (state.mode === "replay" && EMBEDDED) return state.metadata || EMBEDDED.metadata;
     return (state.snapshot && state.snapshot.metadata) || state.metadata || {};
   }
 
   // ---------- LIVE API ----------
   async function apiFetch(url, options = {}) {
+    state.pendingRequests++;
     state.busy = true;
     try {
       const resp = await fetch(url, options);
@@ -963,7 +971,7 @@
       showError(String(err.message || err));
       return null;
     } finally {
-      state.busy = false;
+      state.busy = --state.pendingRequests > 0;
     }
   }
 
@@ -997,6 +1005,7 @@
       state.eraseGoal = Boolean(snap.erase_goal);
       state.dreamH = 1;
       renderAll();
+      if ($("hold-mask").checked) loadHeldRollout();
     }
   }
 
@@ -1056,8 +1065,8 @@
       goal_visible: s.goal_visible,
       reward: s.last_reward,
     }));
-    state.snapshot = { ...rawStep, history: hist, metadata: EMBEDDED.metadata };
-    state.metadata = EMBEDDED.metadata;
+    state.snapshot = { ...rawStep, history: hist, metadata: ep.metadata || EMBEDDED.metadata };
+    state.metadata = ep.metadata || EMBEDDED.metadata;
     updateReplayControls();
     renderAll();
   }
@@ -1597,7 +1606,51 @@
     }
   }
 
+  let heldRollout = null;
+  let holdRequest = 0;
+  function renderHeldFrame() {
+    if (!heldRollout) return;
+    const i = Math.min(Number($("hold-scrub").value), heldRollout.frames.length - 1);
+    const f = heldRollout.frames[i];
+    setImgPng($("hold-frame"), f.obs_png);
+    $("hold-detail").textContent = "Step " + f.step + " · action: " + f.action + " · V_task " + fmtNum(f.v_task, 3) + ((activeMetadata().env_id || "").includes("DoorKey") ? " · key " + f.key_picked + " · door open " + f.door_opened : "");
+  }
+  async function loadHeldRollout() {
+    const request = ++holdRequest;
+    const active = $("hold-mask").checked;
+    $("hold-panel").style.display = active ? "" : "none";
+    if (!active) { heldRollout = null; return; }
+    const target = state.maskTarget;
+    const ep = currentReplayEpisode();
+    $("hold-outcome").textContent = "Computing masked rollout…";
+    const result = state.mode === "replay" ? (ep.persistent_rollouts || {})[target] :
+      await apiFetch("/api/persistent_rollout", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({seed:state.snapshot.seed, mask_target:target, max_steps:80})});
+    if (request !== holdRequest) return;
+    heldRollout = result;
+    if (!heldRollout) { $("hold-outcome").textContent = "No persistent rollout recorded for this target."; setImgPng($("hold-frame"), null); $("hold-detail").textContent = ""; return; }
+    const r = heldRollout;
+    const baseline = ep ? {solved:ep.success, steps:ep.length} : r.normal;
+    const normal = baseline ? "Normal: " + (baseline.solved ? "SOLVED" : "UNSOLVED") + " in " + baseline.steps + " steps · " : "";
+    $("hold-outcome").textContent = normal + "Hold " + target + " mask: " + (r.solved ? "SOLVED" : "UNSOLVED") +
+      ((activeMetadata().env_id || "").includes("DoorKey") ? " · " + (r.key_picked ? (r.door_opened ? "door opened" : "key picked up") : "key never picked up") : "") +
+      (r.capped ? " · capped at " + r.max_steps + " steps" : " · " + r.steps + " steps");
+    $("hold-scrub").max = String(r.frames.length-1); $("hold-scrub").value = "0";
+    renderHeldFrame();
+  }
+  function renderActionShift() {
+    const snap = state.snapshot, cf = snap && state.eraseGoal && selectedCF(snap);
+    $("action-shift").innerHTML = ""; $("critic-note").textContent = "";
+    if (!cf) return;
+    const a = snap.normal.task_action_probs, b = cf.branch.task_action_probs;
+    const names = activeMetadata().action_names || a.map((_, i) => "act_" + i);
+    const argmax = p => p.indexOf(Math.max(...p));
+    $("action-shift").innerHTML = "<strong>Action distribution: " + escapeHtml(names[argmax(a)]) + " → " + escapeHtml(names[argmax(b)]) + "</strong>" +
+      a.map((p,i) => "<div>" + escapeHtml(names[i]) + " · Normal " + (100*p).toFixed(1) + "% / Masked " + (100*b[i]).toFixed(1) + "%<br><meter min='0' max='1' value='" + p + "'></meter> <meter min='0' max='1' value='" + b[i] + "'></meter></div>").join("");
+    if (Math.abs(cf.delta.v_task) < .05 && (activeMetadata().env_id || "").includes("DoorKey"))
+      $("critic-note").textContent = "Small ΔV does not mean the pixels are unimportant: this critic was not trained on keyless unsolvable worlds; its value can stay near the target-out-of-view level instead of zero.";
+  }
   function renderAll() {
+    renderActionShift();
     $("mask-select").value = state.eraseGoal ? state.maskTarget : "none";
     renderHeader();
     renderCounterfactualBanner();
@@ -1662,9 +1715,13 @@
   }
 
   // ---------- EVENT WIRING ----------
+  $("hold-mask").addEventListener("change", loadHeldRollout);
+  $("hold-scrub").addEventListener("input", renderHeldFrame);
+  $("mask-select").addEventListener("change", () => { setTimeout(loadHeldRollout, 0); });
   $("mask-select").addEventListener("change", (e) => {
     const active = e.target.value !== "none";
     if (active) state.maskTarget = e.target.value;
+    else { $("hold-mask").checked = false; loadHeldRollout(); }
     if (state.mode === "live") liveToggleCounterfactual(active);
     else { state.eraseGoal = active; renderAll(); }
   });
@@ -1727,6 +1784,7 @@
       sel.addEventListener("change", (e) => {
         stopAutoPlay();
         loadReplayStep(Number(e.target.value), 0);
+        loadHeldRollout();
       });
       $("btn-prev-step").addEventListener("click", () => loadReplayStep(state.epIndex, state.stepIndex - 1));
       $("btn-next-step").addEventListener("click", () => loadReplayStep(state.epIndex, state.stepIndex + 1));

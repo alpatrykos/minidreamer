@@ -185,7 +185,7 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        if path not in ("/api/reset", "/api/step", "/api/counterfactual"):
+        if path not in ("/api/reset", "/api/step", "/api/counterfactual", "/api/persistent_rollout"):
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown route: {path}")
             return
 
@@ -220,7 +220,12 @@ class _InspectorRequestHandler(BaseHTTPRequestHandler):
                         raise ValueError("erase_goal must be a boolean.")
                     next_erase_goal = body["erase_goal"]
 
-                if path == "/api/reset":
+                if path == "/api/persistent_rollout":
+                    snap = self.server.engine.rollout_persistent_mask(
+                        body.get("seed", self.server.engine.seed),
+                        body.get("mask_target", "green"), body.get("max_steps", 80))
+
+                elif path == "/api/reset":
                     seed = body.get("seed", self.server.engine.seed)
                     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2**31 - 1:
                         raise ValueError(f"seed must be an integer in [0, {2**31 - 1}], got {seed!r}.")

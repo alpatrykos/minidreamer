@@ -397,6 +397,22 @@ class DreamInspectorEngine:
 
         self.reset(seed=self.seed, return_snapshot=False)
 
+    def rollout_persistent_mask(self, seed: int, mask_target: str, max_steps: int = 80) -> dict:
+        """Independent greedy rollout; leaves the live episode and RNG untouched."""
+        from .behavioural import rollout
+        validate_mask(mask_target)
+        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 2**31-1:
+            raise ValueError("seed must be an integer in [0, 2147483647]")
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 200:
+            raise ValueError("max_steps must be an integer in [1, 200]")
+        result = rollout(self, seed, "mask:"+mask_target, max_steps, frames=True)
+        result.pop("values")
+        result["mask_target"] = mask_target
+        result["capped"] = not result["solved"] and result["steps"] == max_steps
+        baseline = rollout(self, seed, "normal", max_steps)
+        result["normal"] = {key: baseline[key] for key in ("solved", "steps", "key_picked", "door_opened")}
+        return result
+
     def close(self) -> None:
         if self.env is not None:
             self.env.close()
