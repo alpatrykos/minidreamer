@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from minidreamer.envs.make_env import make_env_from_config
-from .engine import mask_observation, encode_rgb_png_base64
+from .engine import _check_goal_pixels, mask_observation, encode_rgb_png_base64
 
 
 class CachedPosterior:
@@ -102,7 +102,7 @@ def teleport_key(env):
 
 @torch.inference_mode()
 def rollout(engine, seed, mode="normal", max_steps=200, *, frames=False,
-            probes=None, placebo_pixels=0, sighting_steps=2):
+            probes=None, placebo_pixels=0, sighting_steps=2, diagnostics=False):
     if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
         raise ValueError("max_steps must be a positive integer")
     config = {**engine.config, "env": {**engine.config["env"], "id": engine.env_id}}
@@ -119,6 +119,8 @@ def rollout(engine, seed, mode="normal", max_steps=200, *, frames=False,
         picked = opened = solved = visited_old = False
         teleported = None
         rows, values, counts = [], [], []
+        rewards = []
+        saw_goal = False
         for t in range(max_steps+1):
             symbolic = u.gen_obs()["image"][..., 0]
             key_visible, goal_visible = bool((symbolic == 5).any()), bool((symbolic == 8).any())
@@ -144,7 +146,18 @@ def rollout(engine, seed, mode="normal", max_steps=200, *, frames=False,
                 target = "yellow"
             if mode == "persistent_green_whole_episode":
                 target = "green"
-            fed, count = mask_observation(obs, target)
+            # For the graded battery, match the placebo area to the current
+            # observation on its own trajectory before each recurrent update.
+            if mode.startswith("placebo:"):
+                target = mode.removeprefix("placebo:")
+            pixels = obs if config["env"].get("normalize_obs", True) else obs.astype(np.float32) / 255
+            if diagnostics and not saw_goal:
+                saw_goal = _check_goal_pixels(pixels)["goal_visible"]
+            fed, count = mask_observation(pixels, target)
+            if mode.startswith("placebo:") and count:
+                fed, count = placebo_mask(pixels, count, env)
+            if not config["env"].get("normalize_obs", True):
+                fed = np.rint(fed * 255).astype(obs.dtype)
             if mode == "persistent_placebo_whole_episode":
                 fed, count = placebo_mask(obs, placebo_pixels, env)
             counts.append(count)
@@ -190,14 +203,20 @@ def rollout(engine, seed, mode="normal", max_steps=200, *, frames=False,
                             tv=float(abs(p-probs).sum()/2), before=engine.action_names[chosen],
                             after=engine.action_names[int(p.argmax())], pixels=n))
             obs, reward, terminated, truncated, _ = env.step(chosen)
+            if diagnostics:
+                rewards.append(float(reward))
             solved |= reward > 0
             done = terminated or truncated
             prev, action = state, chosen
-        return dict(seed=seed, mode=mode, steps=t, solved=solved, key_picked=picked,
+        result = dict(seed=seed, mode=mode, steps=t, solved=solved, key_picked=picked,
                     door_opened=opened, activated=activated, visited_old=visited_old,
                     teleported=teleported, picked_new=bool(teleported and picked),
                     values=values, frames=rows, max_steps=max_steps,
                     mean_masked_pixels=float(np.mean(counts)))
+        if diagnostics:
+            result.update(rewards=rewards, saw_goal=saw_goal,
+                          edited_decisions=sum(n > 0 for n in counts[:t]))
+        return result
     finally:
         env.close()
 

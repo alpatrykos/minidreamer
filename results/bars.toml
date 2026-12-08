@@ -1,0 +1,157 @@
+# Success is a percentage. SD is in percentage points across training seeds (ddof=1).
+# For n=1 the sample SD is undefined and the SD fields are omitted.
+[meta]
+prices_as_of = "2026-12-08"
+validation_seed_range = [100, 299]
+sealed_seed_range = [1000, 1199]
+hf_repo = "PatrykT/minidreamer"
+hf_revision = "ec158d2d0c7a87112b226c8601a51e593d7f8695"
+gpu_replay_cost_usd = 0
+random_floor_protocol = "Uniform random full-7 actions, NumPy default_rng(100), validation seeds 100..299, native limits."
+
+[fourrooms]
+env_id = "MiniGrid-FourRooms-v0"
+training_seeds = [0, 1, 2]
+start_states = 1103298560
+layouts = 1064960
+layout_note = "19×19 FourRooms: 8 possible gaps on each of four walls, 260 walkable cells for the goal, then 259 agent cells and 4 headings. Layout includes the goal."
+random_floor = { wins = 3, episodes = 200, win_rate_pct = 1.5 }
+reference_baselines = [{ name = "Frozen WM + CEM", wins = 4, episodes = 100, split = "0..99" }, { name = "Memoryless PPO 100k", wins = 14, episodes = 100, split = "0..99" }, { name = "Exp 5B-1 latest greedy", win_rates_pct = [79.0, 51.5, 59.5], split = "100..299" }]
+training = { hardware = "RunPod RTX 4090", pack_cost = 2.05, currency_or_unit = "USD", jobs_sharing_device = 3, equal_share_estimate = 0.68333333 }
+
+[fourrooms.recorded_validation]
+n = 3
+greedy_pct = [69, 71.5, 69.5]
+greedy_mean_pct = 70.0
+greedy_sample_sd_pp = 1.32287566
+stoch_pct = [74.5, 76, 71.5]
+stoch_mean_pct = 74.0
+stoch_sample_sd_pp = 2.29128785
+
+[fourrooms.validation]
+n = 3
+greedy_pct = [69.0, 71.5, 69.5]
+greedy_mean_pct = 70.0
+greedy_sample_sd_pp = 1.32287566
+stoch_pct = [74.5, 76.0, 71.5]
+stoch_mean_pct = 74.0
+stoch_sample_sd_pp = 2.29128785
+
+[fourrooms.sealed]
+n = 3
+greedy_pct = [63.0, 70.0, 65.0]
+greedy_mean_pct = 66.0
+greedy_sample_sd_pp = 3.60555128
+stoch_pct = [67.0, 68.5, 73.0]
+stoch_mean_pct = 69.5
+stoch_sample_sd_pp = 3.122499
+
+[[fourrooms.checkpoints]]
+training_seed = 0
+hf_path = "artifacts/dreamer/exp5b2/seed_0/checkpoints/dreamer_best.pt"
+sha256 = "cc164c902d48e8bc4c28a525b69e1401f4cb0dcbd9fb19b74ccb184ec6a11e0d"
+
+[[fourrooms.checkpoints]]
+training_seed = 1
+hf_path = "artifacts/dreamer/exp5b2/seed_1/checkpoints/dreamer_best.pt"
+sha256 = "47852d8f91328a785fb923e2b27c4ce97e304adb514170a8045475dbbae7e7be"
+
+[[fourrooms.checkpoints]]
+training_seed = 2
+hf_path = "artifacts/dreamer/exp5b2/seed_2/checkpoints/dreamer_best.pt"
+sha256 = "c0e58b47b3753d6767520a6177a2588886adf39b059276c38a1dbb4c49dddd4a"
+
+[doorkey_8x8]
+env_id = "MiniGrid-DoorKey-8x8-v0"
+training_seeds = [3, 4, 5]
+start_states = 20400
+layouts = 300
+layout_note = "20 wall/door configurations, variable key position, fixed goal. Pilot seed 0 excluded."
+random_floor = { wins = 3, episodes = 200, win_rate_pct = 1.5 }
+reference_baselines = [{ name = "Random bootstrap, 20k steps", wins = 0, episodes = 32 }, { name = "Completed pilot seed 0, greedy", wins = 200, episodes = 200, split = "100..299" }]
+training = { hardware = "RunPod RTX 4090", pack_cost = 1.782206495, currency_or_unit = "USD", jobs_sharing_device = 3, equal_share_estimate = 0.59406883 }
+
+# Inspector grid only. The amended seven-checkpoint replay excludes this pilot.
+[doorkey_8x8.pilot]
+training_seed = 0
+hf_path = "artifacts/dreamer/doorkey_8x8_pilot/seed_0/checkpoints/dreamer_latest.pt"
+sha256 = "1c14fa2fbc80a8f272ac521a7f96f925b5c0e367391da6a81642cb84236105f4"
+evidence = "results/doorkey_counterfactual_n200.json"
+
+[doorkey_8x8.recorded_validation]
+n = 3
+greedy_pct = [100, 39, 79]
+greedy_mean_pct = 72.66666667
+greedy_sample_sd_pp = 30.98924545
+stoch_pct = [100, 62, 100]
+stoch_mean_pct = 87.33333333
+stoch_sample_sd_pp = 21.93931023
+
+[doorkey_8x8.validation]
+n = 3
+greedy_pct = [100.0, 39.0, 79.0]
+greedy_mean_pct = 72.66666667
+greedy_sample_sd_pp = 30.98924545
+stoch_pct = [100.0, 62.0, 100.0]
+stoch_mean_pct = 87.33333333
+stoch_sample_sd_pp = 21.93931023
+
+[doorkey_8x8.sealed]
+n = 3
+greedy_pct = [100.0, 36.5, 82.0]
+greedy_mean_pct = 72.83333333
+greedy_sample_sd_pp = 32.72740951
+stoch_pct = [100.0, 60.0, 99.5]
+stoch_mean_pct = 86.5
+stoch_sample_sd_pp = 22.95103484
+
+[[doorkey_8x8.checkpoints]]
+training_seed = 3
+hf_path = "artifacts/dreamer/doorkey_8x8_seeds345/seed_3/checkpoints/dreamer_latest.pt"
+sha256 = "06e2a1323b9c3e8a850979787b4731d542a4a90982ae2c5c529447fcec7079ba"
+
+[[doorkey_8x8.checkpoints]]
+training_seed = 4
+hf_path = "artifacts/dreamer/doorkey_8x8_seeds345/seed_4/checkpoints/dreamer_latest.pt"
+sha256 = "d5acee10cef87e3451b6d1d01501c102058620788dcb54cf21d875f7fe855a95"
+
+[[doorkey_8x8.checkpoints]]
+training_seed = 5
+hf_path = "artifacts/dreamer/doorkey_8x8_seeds345/seed_5/checkpoints/dreamer_latest.pt"
+sha256 = "b99ade4d32373372875ff9442a705781aa377894132698829fd53dbde94a5682"
+
+[doorkey_6x6]
+env_id = "MiniGrid-DoorKey-6x6-v0"
+training_seeds = [1]
+start_states = 816
+layouts = 36
+layout_note = "6 wall/door configurations, fixed goal. 178/200 validation starts (~89%) repeat reconstructed training starts for this checkpoint."
+random_floor = { wins = 13, episodes = 200, win_rate_pct = 6.5 }
+reference_baselines = [{ name = "Random bootstrap, 20k steps", wins = 4, episodes = 58 }, { name = "Earlier 3-seed pack, in-run final evaluation only", win_rates_pct = [100.0, 100.0, 100.0], episodes_per_seed = 100 }]
+training = { hardware = "Google Colab L4", pack_cost = 9.8, currency_or_unit = "CU", jobs_sharing_device = 4, equal_share_estimate = 2.45 }
+
+[doorkey_6x6.recorded_validation]
+n = 1
+greedy_pct = [100]
+greedy_mean_pct = 100
+stoch_pct = [100]
+stoch_mean_pct = 100
+
+[doorkey_6x6.validation]
+n = 1
+greedy_pct = [100.0]
+greedy_mean_pct = 100.0
+stoch_pct = [100.0]
+stoch_mean_pct = 100.0
+
+[doorkey_6x6.sealed]
+n = 1
+greedy_pct = [100.0]
+greedy_mean_pct = 100.0
+stoch_pct = [100.0]
+stoch_mean_pct = 100.0
+
+[[doorkey_6x6.checkpoints]]
+training_seed = 1
+hf_path = "artifacts/dreamer/doorkey_6x6/seed_1/checkpoints/dreamer_latest.pt"
+sha256 = "be8f16700adf7692886394a306bb35325dd873d0f8fd93c544887995cdd82099"

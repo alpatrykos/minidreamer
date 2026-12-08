@@ -4,7 +4,7 @@ MiniDreamer is a world-model microscope: an interactive Dream Inspector, a compa
 
 **[Open the Interactive Dream Inspector (no install)](https://alpatrykos.github.io/minidreamer/)**
 Try [erasing the goal at seed 108, step 29](https://alpatrykos.github.io/minidreamer/?ep=108&step=29&erase=1) and watch its predicted value fall.
-Explore **six recorded episodes**: FourRooms 108/100/106, DoorKey-8x8 109/102, and DoorKey-6x6 104.
+The validation grid shows every greedy episode. Six ringed cells open recordings from FourRooms, the 8×8 pilot and supplementary 6×6.
 For DoorKey, select **“Hold mask for whole episode”** and compare the normal and masked trajectories.
 The recorded DoorKey mask rollouts cover 80 steps; the behavioural evaluation below covers 200.
 
@@ -23,17 +23,17 @@ The [World-Model Field Guide](docs/world_model_field_guide.md) turns each story 
 
 ## Results at a glance
 
-From an early **4%** planner baseline to **70.0% ± 1.3% greedy / 74.0% ± 2.3% stochastic** success.
-The final numbers are mean ± sample SD across **3 FourRooms training seeds**, evaluated on shared validation seeds **100..299**, reused across four rounds; the early baseline used a different split.
+On FourRooms, mean greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)** from validation (100..299) to sealed seeds (1000..1199). The sealed results missed two targets, with mean greedy success at 66.0% against 68% and greedy goal visibility at 69.5% against 72%. Five of six checkpoint-policy scores fell. Four rounds reused validation, which may have favored that split.
+Across the three training seeds, greedy SD rose from 1.32 to 3.61 pp and stochastic SD from 2.29 to 3.12 pp. Each checkpoint saw 200 episodes per split. All six individual 95% binomial intervals for the change include zero. [Episode uncertainty and replay counts](docs/replays.md)
 At n=3, adjacent improvements are not separable from seed noise (Welch’s t); only the cumulative Exp 4b → Exp 5B-2 gain clears p≈0.045.
 The scope now covers **FourRooms + DoorKey-8x8 zero-retune transfer** with a Dreamer-style agent using selected DreamerV3 stabilization components, not full official DreamerV3.
 Fresh pre-registered training **seeds 3, 4, 5** reached **72.7% ± 31.0 pp greedy / 87.3% ± 21.9 pp stochastic**, with **3/3 > 30%** under both policies: **Clear zero-retune transfer**.
 Each latest checkpoint was evaluated on **N=200 held-out start-state recombinations**, seeds **100..299**; pilot seed0 is excluded.
 This is a small factored family: **20,400** full start states, **300** key/door layouts, **20** wall/door configurations, and a fixed goal cell.
 Held-out seeds do not mean unseen layouts: pilot seed0 had **177/200 novel start states**, but about **89%** of key/door layouts were seen in training.
-Exploration latency still varies: seed4 reached **39% greedy / 62% stochastic**; the random floor is **~2–5%**.
+Seed4 reached **39% greedy / 62% stochastic**. A uniform random policy won **3/200** validation episodes.
 The earlier Colab pilot is separate: **endpoint incomplete; Clear vs Partial undetermined**.
-Full evidence: [lab notebook](results.md), [FourRooms per-seed JSON](results/heldout_summary.json), and [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
+On sealed seeds the amended DoorKey-8×8 cohort reached **72.8% / 86.5%** greedy / stochastic. [Recorded vs. CPU replay for all seven checkpoints](docs/replays.md) · [Reference bars and checkpoint hashes](results/bars.toml) · [Lab notebook](results.md) · [Hugging Face checkpoints](https://huggingface.co/PatrykT/minidreamer).
 
 ## Quick start
 
@@ -67,7 +67,7 @@ Reproduce the seed-0 result on CPU (**69.0% greedy / 74.5% stochastic**):
 minidreamer-evaluate dreamer --checkpoint dreamer_best.pt --seed-start 100 --episodes 200 --mode both
 ```
 
-Add `--json-out evaluation.json` to save the evaluation.
+Use `--split sealed` in place of `--seed-start 100 --episodes 200` for the published sealed replay. Run `minidreamer-diagnose --checkpoint dreamer_best.pt` for the [four Field Guide probes and verdict rules](docs/replays.md#run-the-field-guide-probes).
 
 ## Go further
 

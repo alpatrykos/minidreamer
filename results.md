@@ -1,6 +1,6 @@
 # Experimental Results
 
-> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3`, `Empty-8x8`, or `DoorKey` (Section 13). Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and unseen held-out `N=200` (`seeds 100..299`, `N=600` pooled episodes across 3 training seeds). Multi-seed confirmation covers **`3` training seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1**, and **Exp 4b**, and **`2` training seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). Primary comparisons use **per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds**; within-checkpoint episode-level paired McNemar tests in detailed tables evaluate fixed checkpoints across `N=600` episodes and do **not** establish across-seed statistical significance over `n=3` training seeds. Raw per-seed held-out metrics are committed in [results/heldout_summary.json](results/heldout_summary.json), and trained checkpoints are published at `https://huggingface.co/PatrykT/minidreamer`. The original frozen reference run remains untouched under `artifacts/world_model/`.
+> **Status & Scope:** All evaluations use clean policies (`random_action_fraction=0.0`) on `MiniGrid-FourRooms-v0` Full-7 actions (`64×64` egocentric RGB, native `max_steps=100`) unless explicitly marked `Nav-3`, `Empty-8x8`, or `DoorKey` (Section 13). Splits and seed counts are always separated explicitly: standard `N=100` (`seeds 0..99`), mid-run `N=50` (`seeds 0..49`), and shared validation `N=200` (`seeds 100..299`, `N=600` pooled episodes across 3 training seeds). Multi-seed confirmation covers **`3` training seeds (`0, 1, 2`)** for **Exp 5B-2**, **Exp 5B-1**, and **Exp 4b**, and **`2` training seeds (`0, 1`)** for the 100k Dreamer Baseline (`baseline_seed2` pending). Primary comparisons use **per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds**; within-checkpoint episode-level paired McNemar tests in detailed tables evaluate fixed checkpoints across `N=600` episodes and do **not** establish across-seed statistical significance over `n=3` training seeds. Raw per-seed held-out metrics are committed in [results/heldout_summary.json](results/heldout_summary.json), and trained checkpoints are published at `https://huggingface.co/PatrykT/minidreamer`. The original frozen reference run remains untouched under `artifacts/world_model/`.
 >
 > **Scope & Baseline Caveats:** PPO (`14.0%`) is a single untuned, memoryless `100k` baseline on a partially observable task. FourRooms-specific world-model settings (`recon_chroma_weight=50`, `beta_recon=100`, `done_pos_weight=20`, `positive_sequence_fraction=0.25`, `binary_reward_target=true`, and restricted-action bootstrap fallback) were carried forward from `Exp 2/3` and have not yet been re-ablated on `Exp 5B-2` in isolation; the combined recipe is now tested on DoorKey in Section 13, with the forced bootstrap collection-policy substitution.
 
@@ -8,7 +8,7 @@
 
 ## 1. Apples-to-Apples Headline Comparison (`MiniGrid-FourRooms-v0`, Full-7)
 
-### 1A. Multi-Seed Unseen Held-Out Evaluation (`N=200`, `seeds 100..299`, Standalone `task_actor_critic`)
+### 1A. Multi-Seed Validation Evaluation (`N=200`, `seeds 100..299`, Standalone `task_actor_critic`)
 
 *(Values report per-seed outcomes and `mean ± sample SD (ddof=1)` across training seeds; all checkpoints evaluated identically on CPU with `weights_only=True` and deterministic RSSM posterior `sample=False`. See Sections 6, 8, and 9 for detailed tables including within-checkpoint episode-level paired McNemar checks across fixed checkpoints, which are not across-seed significance tests.)*
 
@@ -32,7 +32,7 @@
 *\*`baseline_seed2` is pending for a 3-seed Baseline comparison. See Sections 6, 8, and 9 for full per-seed breakdowns.*
 
 - **Exp 5B-2 Stabilization (`n=3` seeds):** **70.0% ± 1.3% greedy** (`69.0 / 71.5 / 69.5%`) and **74.0% ± 2.3% stoch** (`74.5 / 76.0 / 71.5%`), with **10.7× tighter greedy cross-seed SD** (`±14.15% → ±1.32%`) and **3/3 `best == latest` at 100k**. All six target criteria were met (note: criteria were defined for the run plan, not committed in git prior to execution); see Section 9 for evidence limits.
-- **Exp 5B-1 (Discrete `32×32` Categorical RSSM, `n=3` seeds):** Replacing the 32-d diagonal Gaussian latent with `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing lifted unseen held-out `N=200` mean success from `47.2% ± 9.0%` to **`63.3% ± 14.1%`** (`latest` greedy: `79.0 / 51.5 / 59.5%`, `+16.2 pp`) and from `48.5% ± 11.4%` to **`66.2% ± 12.1%`** (`latest` stoch: `79.0 / 55.0 / 64.5%`, `+17.7 pp`), reaching `92.0%–93.5%` `succ | goal_visible` and `2.76×` lower pixel recon MSE at `$1.63` total (`$0.54/run`). Honest caveats: swapping `32-d` Gaussian for `1,024-d` categorical increased parameter count **`2.53×`** (`6.12M → 15.51M`, with no capacity-matched Gaussian control yet), and cross-seed SD widened (`±14.15%`) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), directly motivating **Exp 5B-2** (Section 9).
+- **Exp 5B-1 (Discrete `32×32` Categorical RSSM, `n=3` seeds):** Replacing the 32-d diagonal Gaussian latent with `32×32` straight-through categoricals + `1%` unimix + `0.8` KL balancing lifted mean success on the `N=200` validation split from `47.2% ± 9.0%` to **`63.3% ± 14.1%`** (`latest` greedy: `79.0 / 51.5 / 59.5%`, `+16.2 pp`) and from `48.5% ± 11.4%` to **`66.2% ± 12.1%`** (`latest` stoch: `79.0 / 55.0 / 64.5%`, `+17.7 pp`), reaching `92.0%–93.5%` `succ | goal_visible` and `2.76×` lower pixel recon MSE at `$1.63` total (`$0.54/run`). Honest caveats: swapping `32-d` Gaussian for `1,024-d` categorical increased parameter count **`2.53×`** (`6.12M → 15.51M`, with no capacity-matched Gaussian control yet), and cross-seed SD widened (`±14.15%`) due to `seed 1` late `gvis` drift (`70.5% → 57.0%`) and explorer `gvis` spread (`61.5%–89.5%`), directly motivating **Exp 5B-2** (Section 9).
 - **Prior Progression:** Decoupled Dual-Actor Plan2Explore (**Exp 4b**, `n=3` seeds: `41.0 / 57.5 / 43.0%` latest greedy) lifted held-out `latest` performance by **`+11.4 pp` greedy / `+11.5 pp` stoch** over `100k` Dreamer Baseline (`n=2` seeds: `29.0 / 42.5%`), which outperformed an untuned memoryless `100k` PPO baseline (`14%`) and Frozen Baseline (`4%`). On the same MPS hardware in offline Check A (Section 3), the latent Actor-Critic runs **20–27× faster** per episode than CEM (`432–584 ms/ep` vs. `11,850 ms/ep`), and **`~102–122 ms/ep`** on RTX 4090 CUDA.
 
 ### 1B. Standard Progression (`seed=0`, `N=100` `seeds 0..99` unless noted)
@@ -201,7 +201,7 @@ Config: `configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml` (`decoupled_act
 - **Anti-wireheading invariant verified 3/3 times:** `task_critic_V_mean` stayed strictly `< 1.0` across all 100k updates on every Exp 4b seed (`final: 0.74–0.79`, `max <= 0.8773`), while `explorer_critic_V_mean` absorbed the intrinsic scale (`2.26–2.61`).
 - **Explorer transfer verified 3/3 times:** Standalone `explorer_actor_critic` (stochastic) reached **`70.0% ± 3.6%` `goal_visible_rate`** on held-out `N=200` `latest` (`67.5% ± 9.2%` on `best`) while taking near-zero task wins (`1.2% ± 0.8%`), feeding `108`, `174`, and `132` handoff wins into replay across seeds `0, 1, 2`.
 
-### 6B. Multi-Seed Unseen Held-Out `N=200` (`seeds 100..299`, Standalone `task_actor_critic`)
+### 6B. Multi-Seed Validation `N=200` (`seeds 100..299`, Standalone `task_actor_critic`)
 
 *(Read-only CPU harness: `weights_only=True`, `torch.manual_seed(0)` per method, `sample=False` posterior, `max_steps=100`, Full-7 actions. Aggregate uncertainty reports `mean ± sample std (ddof=1)`.)*
 
@@ -223,7 +223,7 @@ Config: `configs/dreamer/fourrooms_dreamer_exp4b_decoupled.yaml` (`decoupled_act
 
 Because Exp 4b checkpoints contain both a high-coverage explorer (`70.0% ± 3.6%` `gvis`) and a high-precision task actor (`75.5%–78.3%` `succ|gvis`), we ran a zero-cost (`$0.00`, read-only local CPU) diagnostic on `exp4b_seed0` testing whether the raw learned scalar `V_task(z) = task_actor_critic.critic(state.features())` can gate test-time switching from explorer to task actor **without any privileged goal signal**.
 
-- **Strict Dev/Held-Out Protocol:** Candidate thresholds (`9`-point grid `[0.6 .. 1.1]`, stepwise and irreversible latched) and timed handoff controls (`K ∈ {15, 25, 35}`) were swept and locked strictly on development `seeds 0..99` (`N=100`), then evaluated once without retuning on unseen held-out `seeds 100..299` (`N=200`).
+- **Strict Dev/Held-Out Protocol:** Candidate thresholds (`9`-point grid `[0.6 .. 1.1]`, stepwise and irreversible latched) and timed handoff controls (`K ∈ {15, 25, 35}`) were swept and locked strictly on development `seeds 0..99` (`N=100`), then evaluated once without retuning on validation `seeds 100..299` (`N=200`).
 - **Learned Value Separation (Dev `seeds 0..99`):** `V_task(z)` strongly separates goal-visible from non-visible decision states with **`AUROC = 0.917–0.937`** across all 6 checkpoint/behavior traces (`0.9362` `latest` greedy task, `0.9328` `latest` stoch task, `0.9174` `latest` stoch explorer; `0.9335–0.9365` on `best`).
 
 ### Held-Out `N=200` (`seeds 100..299`, `exp4b_seed0` Single Training Seed)
@@ -241,7 +241,7 @@ Because Exp 4b checkpoints contain both a high-coverage explorer (`70.0% ± 3.6%
 
 To test whether removing raw critic-scale drift yields a general Exp 4b test-time wrapper, we ran a strictly read-only (`$0.00` local CPU), unprivileged 3-seed zero-shot diagnostic across all 6 Exp 4b checkpoints (`seeds 0, 1, 2 × {latest, best}`):
 
-- **Zero-Leakage Protocol:** For each method, a single global hyperparameter was swept and locked strictly on `exp4b_seed0` (`latest` + `best`) dev `seeds 0..99` (greedy) **before** running any evaluation on `exp4b_seed1`, `exp4b_seed2`, or unseen held-out `seeds 100..299` (`N = 200` per checkpoint = **`600` pooled episodes per checkpoint type**, exact matched episodes for two-sided McNemar tests). Three self-normalized gates were tested against standalone `task` and Timed Handoff (`K* = 40`):
+- **Zero-Leakage Protocol:** For each method, a single global hyperparameter was swept and locked strictly on `exp4b_seed0` (`latest` + `best`) dev `seeds 0..99` (greedy) **before** running any evaluation on `exp4b_seed1`, `exp4b_seed2`, or validation `seeds 100..299` (`N = 200` per checkpoint = **`600` pooled episodes per checkpoint type**, exact matched episodes for two-sided McNemar tests). Three self-normalized gates were tested against standalone `task` and Timed Handoff (`K* = 40`):
   - **Gate A (`ema_norm`, `alpha* = 0.70`):** normalizes `V_task` via each checkpoint's stored `return_ema_low/high`.
   - **Gate B (`unlabeled_quantile`, `q* = 0.50`):** sets per-checkpoint `tau_auto` to the `q`-quantile of `V_task` on 20 unlabeled explorer rollouts (`seeds 900..919`, zero rewards/labels read).
   - **Gate C (`imagined_reward`, `rho* = 0.50`):** gates on `max_{h=1..8} reward_head(feat_{t+h})` in imagination.
@@ -324,7 +324,7 @@ Config: [configs/dreamer/fourrooms_dreamer_exp5b2_dreamerv3.yaml](configs/dreame
 
 ### 9A. Exact Held-Out Per-Seed and Aggregate Results
 
-Standalone task actor, unseen episode seeds `100..299`, **N=200 per training seed / N=600 pooled**. CPU evaluation used `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, Full-7 actions and `max_steps=100`. Values are mean ± sample SD (`ddof=1`; population SD in parentheses) over `n=3` training seeds. Exact two-sided McNemar `p`-values in the tables below are **within-checkpoint episode-level paired tests across fixed checkpoints (`N=600`)**, not across-seed significance tests over training seeds. Baseline has two training seeds (`N=400`), so its column is descriptive.
+Standalone task actor, validation episode seeds `100..299`, **N=200 per training seed / N=600 pooled**. CPU evaluation used `torch.manual_seed(0)` per method, deterministic posterior `sample=False`, Full-7 actions and `max_steps=100`. Values are mean ± sample SD (`ddof=1`; population SD in parentheses) over `n=3` training seeds. Exact two-sided McNemar `p`-values in the tables below are **within-checkpoint episode-level paired tests across fixed checkpoints (`N=600`)**, not across-seed significance tests over training seeds. Baseline has two training seeds (`N=400`), so its column is descriptive.
 
 | Run | Checkpoint (`env_steps`) | Mode | Success (`N=200`) | Mean Return | `goal_visible_rate` | `succ\|gvis` | Matched Delta vs Exp 5B-1 |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -411,7 +411,7 @@ Replay success averages **41.0%** (37.2 / 47.2 / 38.6% by seed), versus 33.5% in
 
 *(Note: Target criteria below were set in the run plan before executing Exp 5B-2, but were not committed in git prior to the run.)*
 
-| Target Criterion | Target | Exp 5B-1 Result | **Exp 5B-2 Result** | Status |
+| Target Criterion | Target | Exp 5B-1 Result | **Exp 5B-2 validation result** | Validation status |
 |---|---|---|---|---|
 | **1. Held-Out `latest greedy` Mean** | `> 68.0%` | `63.33%` | **`70.00%`** (`+6.67 pp`, `69.0 / 71.5 / 69.5%`) | **MET** (`+2.00 pp` margin) |
 | **2. Cross-Seed SD (`latest greedy`, `ddof=1`)** | `< 10.0%` | `14.15%` | **`1.32%`** (`10.7×` tighter) | **MET** |
@@ -420,7 +420,9 @@ Replay success averages **41.0%** (37.2 / 47.2 / 38.6% by seed), versus 33.5% in
 | **5. Task Goal Discovery (`gvis`)** | `> 72.0%` | `68.7%` greedy / `70.7%` stoch | **`73.3%`** greedy / **`77.8%`** stoch | **MET** |
 | **6. Critic Calibration (`task_critic_V`)** | `< 1.0` | `0.62–0.77` (max `0.927`) | **`0.68–0.70`** (max **`0.827`**) | **MET** |
 
-**All 6 target criteria were met**, with the critic coverage limitation above (`s0/s1` complete logs; `s2` via heartbeats/final). Greedy SD falls **10.7×** from ±14.15% to ±1.32% (a ratio of standard deviations, not variances). All three seeds select their final checkpoint (**3/3 best == latest at 100k**); no best-to-final decline is observed in this pack. Best-greedy improvement over 5B-1 remains inconclusive (`+4.17 pp`; within-checkpoint `p=0.0951`), and `seed 0` regresses (`79.0% → 69.0%`) even as the weaker seeds improve (`+12.5 pp` / `+10.0 pp` on `best`, `+20.0 pp` / `+10.0 pp` on `latest`).
+**All 6 target criteria were met on validation seeds 100..299**, with the critic coverage limitation above (`s0/s1` complete logs; `s2` via heartbeats/final). Greedy SD falls **10.7×** from ±14.15% to ±1.32% (a ratio of standard deviations, not variances). All three seeds select their final checkpoint (**3/3 best == latest at 100k**); no best-to-final decline is observed in this pack. Best-greedy improvement over 5B-1 remains inconclusive (`+4.17 pp`; within-checkpoint `p=0.0951`), and `seed 0` regresses (`79.0% → 69.0%`) even as the weaker seeds improve (`+12.5 pp` / `+10.0 pp` on `best`, `+20.0 pp` / `+10.0 pp` on `latest`).
+
+**Sealed replay, 2026-12-08.** On seeds 1000..1199, greedy success fell **70.0% → 66.0% (−4.0 pp)** and stochastic success fell **74.0% → 69.5% (−4.5 pp)**. Five of six checkpoint-policy scores fell. The replay misses two validation targets. Criterion 1 has a −2.0 pp margin (66.0% greedy vs a 68% threshold). Criterion 5 has a −2.5 pp margin (69.5% greedy goal visibility vs 72%). Greedy discovery fell from 73.3%, while conversion given visibility moved from 95.5% to 94.9%. Sealed greedy SD was 3.61 pp, compared with 1.32 pp on validation. The 10.7× ratio above compares two validation cohorts. Criterion 6 uses historical critic logs. Across individual checkpoints, the 95% binomial intervals for the split changes include zero. Reusing validation across four rounds may have favored those seeds. [Episode uncertainty and per-checkpoint results](docs/replays.md)
 
 Task held-out gvis rises from **62.3 / 63.7%** (4b greedy / stoch) through **68.7 / 70.7%** (5B-1) to **73.3 / 77.8%** (5B-2). Conditional conversion rises from **75.5 / 75.5%** through **92.0 / 93.5%** to **95.5 / 95.1%**. These are per-seed means; multiplying the means need not exactly reproduce mean success. The plot uses held-out `N=200` gvis throughout; standard `N=100` evaluation is reported separately.
 
@@ -521,7 +523,7 @@ Each `dreamer_latest.pt` was evaluated on CPU with the standalone task policy, *
 | Greedy, primary | **72.67% ± 30.99 pp** | 3/3 | **Clear zero-retune transfer** |
 | Stochastic | **87.33% ± 21.94 pp** | 3/3 | **Clear zero-retune transfer** |
 
-Both means exceed 50%, with all three seeds above 30%. The greedy spread is **31.0 pp**, and seed4 remains at **39% greedy / 62% stochastic**: the threshold verdict does not establish reliability across a broader task family. The random floor is **~2–5%**. Exploration latency varies substantially; the first post-bootstrap winning collection batches ended at the steps below (these are not exact first-win episode steps).
+Both means exceed 50%, with all three seeds above 30%. The greedy spread is **31.0 pp**, and seed4 remains at **39% greedy / 62% stochastic**: the threshold verdict does not establish reliability across a broader task family. The uniform random policy won **3/200 (1.5%)** on validation seeds 100..299 at the native 640-step limit. Exploration latency varies substantially; the first post-bootstrap winning collection batches ended at the steps below (these are not exact first-win episode steps).
 
 | Seed | Latest steps | Bootstrap wins | First post-bootstrap winning batch end | Final replay wins / episodes | Final WM loss | Numeric / log NaN or Inf |
 |---:|---:|---:|---:|---:|---:|---:|

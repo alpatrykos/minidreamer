@@ -153,6 +153,34 @@ def record_episode_for_export(
     }
 
 
+def build_outcome_grid(summary, pilot_greedy):
+    """Project native-limit validation outcomes into the static viewer."""
+    first, last = summary["protocol"]["splits"]["validation"]
+    groups = []
+    for key, title in (("fourrooms", "FourRooms · Exp 5B-2"),
+                       ("doorkey_8x8", "DoorKey-8×8 · amended"),
+                       ("doorkey_6x6", "DoorKey-6×6 · supplementary")):
+        env = summary["environments"][key]
+        rows = [{"training_seed": c["training_seed"], "outcomes": c["validation"]["greedy"]["outcomes"]}
+                for c in env["checkpoints"]]
+        group = {"title": title, "env_id": env["env_id"], "rows": rows}
+        if key == "fourrooms":
+            # The Field Guide's 87% figure includes both policies.
+            outcomes = "".join(c["validation"][mode]["outcomes"]
+                               for c in env["checkpoints"] for mode in ("greedy", "stoch"))
+            group["both_policy_misses"] = {"unseen": outcomes.count("U"),
+                                           "total": outcomes.count("U") + outcomes.count("S")}
+        groups.append(group)
+    groups.append({"title": "DoorKey-8×8 · pilot only", "env_id": "MiniGrid-DoorKey-8x8-v0",
+                   "rows": [{"training_seed": 0, "outcomes": pilot_greedy}]})
+    for group in groups:
+        for row in group["rows"]:
+            outcomes = row["outcomes"]
+            if len(outcomes) != last - first + 1 or set(outcomes) - set("WSU"):
+                raise ValueError(f"Invalid validation outcomes for {group['title']}")
+    return {"seed_start": first, "groups": groups}
+
+
 def export_standalone_html(
     engine: DreamInspectorEngine,
     output_path: str | Path,

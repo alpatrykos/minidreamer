@@ -13,6 +13,9 @@ from minidreamer.envs.make_env import make_env_from_config
 from minidreamer.models.world_model import WorldModel
 
 
+DREAMER_SPLITS = {"validation": (100, 299), "sealed": (1000, 1199)}
+
+
 def evaluate_dreamer_checkpoint(
     checkpoint: str | Path,
     *,
@@ -22,6 +25,7 @@ def evaluate_dreamer_checkpoint(
     env_id: str | None = None,
     device: str = "cpu",
     torch_seed: int = 0,
+    include_outcomes: bool = False,
 ) -> dict[str, Any]:
     """Use the training evaluator's clean, deterministic-posterior protocol.
 
@@ -59,7 +63,8 @@ def evaluate_dreamer_checkpoint(
     for selected in (("greedy", "stoch") if mode == "both" else (mode,)):
         torch.manual_seed(torch_seed)
         raw = evaluate_actor_critic(config, model, actor, episodes=episodes,
-                                    seed=seed_start, deterministic=selected == "greedy")
+                                    seed=seed_start, deterministic=selected == "greedy",
+                                    include_outcomes=include_outcomes)
         results[selected] = {
             "win_rate": raw["success_count"] / episodes,
             "wins": raw["success_count"], "episodes": episodes,
@@ -68,7 +73,7 @@ def evaluate_dreamer_checkpoint(
             "no_op_rate": sum(raw[f"action_frequency_{i}"] for i, name in enumerate(names)
                               if name in ("pickup", "drop", "toggle", "done")),
         }
-        for key in ("key_picked_rate", "door_opened_rate", "task_critic_V"):
+        for key in ("key_picked_rate", "door_opened_rate", "task_critic_V", "outcomes"):
             if key in raw:
                 results[selected][key] = raw[key]
     return {"checkpoint": str(checkpoint), "metadata": payload.get("metadata", {}),

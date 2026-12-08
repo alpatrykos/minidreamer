@@ -29,6 +29,7 @@ dev = [
 
 [project.scripts]
 cloudpack = "cloudpack.cli:main"
+minidreamer-diagnose = "minidreamer.inspector.diagnose:main"
 minidreamer-inspect = "minidreamer.inspector.cli:main"
 minidreamer-train-dreamer = "train_dreamer:main"
 minidreamer-train-world-model-offline = "train_world_model_offline:main"
