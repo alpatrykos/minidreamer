@@ -712,7 +712,18 @@ def test_committed_deep_link_evidence_and_standalone_hygiene(tmp_path):
 
     _, html, bundle = _committed_replay()
     assert [ep["seed"] for ep in bundle["episodes"]] == [108, 100, 106, 109, 102, 104]
-    assert html == render_inspector_html(mode="replay", embedded_data=bundle)
+    rendered = render_inspector_html(mode="replay", embedded_data=bundle)
+    # Deflate streams can differ across zlib implementations; only the payload
+    # bytes may vary. Keep every other byte of the HTML and envelope identical.
+    pattern = r'("payload":")(.*?)(")'
+    committed_payload = re.search(pattern, html)
+    rendered_payload = re.search(pattern, rendered)
+    assert committed_payload is not None and rendered_payload is not None
+    assert (html[:committed_payload.start(2)] + html[committed_payload.end(2):]).encode() == (
+        rendered[:rendered_payload.start(2)] + rendered[rendered_payload.end(2):]).encode()
+    import gzip
+    assert json.loads(gzip.decompress(base64.b64decode(committed_payload[2]))) == json.loads(
+        gzip.decompress(base64.b64decode(rendered_payload[2])))
     assert len(html.encode()) <= 3_000_000
     assert not re.search(r'(?:src|href)\s*=\s*["\']https?://', html, re.I)
     win = bundle["episodes"][0]["steps"][29]
@@ -928,3 +939,21 @@ def test_doorkey_export_colour_targets(tmp_path):
                 assert name in ("green", "yellow") and cf["pixels_painted"] > 0
     finally:
         engine.close()
+
+
+def test_embedded_gzip_header_is_platform_independent():
+    import gzip
+    from minidreamer.inspector.ui import render_inspector_html
+
+    bundle = {"text": "x" * 500_001}
+    html = render_inspector_html(mode="replay", embedded_data=bundle)
+    raw = re.search(
+        r'<script id="minidreamer-replay-data" type="application/json">(.*?)</script>',
+        html, re.S,
+    )[1]
+    envelope = json.loads(raw)
+    assert envelope["encoding"] == "gzip-base64"
+    compressed = base64.b64decode(envelope["payload"])
+    assert compressed[9] == 0xff
+    assert compressed[4:8] == bytes(4)
+    assert gzip.decompress(compressed) == json.dumps(bundle, separators=(",", ":")).encode()

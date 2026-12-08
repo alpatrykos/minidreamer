@@ -26,8 +26,11 @@ def render_inspector_html(
         # Escape '<', '>', and '&' so embedded JSON can never trigger HTML5 script/comment breakouts.
         raw = json.dumps(embedded_data, separators=(",", ":"), allow_nan=False)
         if len(raw) > 500_000:
+            compressed = bytearray(gzip.compress(raw.encode(), compresslevel=9, mtime=0))
+            # RFC 1952 OS field: Python/zlib may otherwise emit a platform-specific value.
+            compressed[9] = 0xff
             raw = json.dumps({"encoding": "gzip-base64", "payload": base64.b64encode(
-                gzip.compress(raw.encode(), mtime=0)).decode()}, separators=(",", ":"))
+                compressed).decode()}, separators=(",", ":"))
         serialized = (
             raw
             .replace("<", "\\u003c")
